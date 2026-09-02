@@ -1,0 +1,496 @@
+// Stage 1 (Edition 2 variant) — Acquire Rock/Hip-Hop/Electronic popularity data.
+// See PLAN-edition-02.md §2.
+//
+// Sources (all scraped live, never hand-typed):
+//  - Triple J Hottest 100 (Wikipedia, per-year) — AU youth-radio fan-voted poll.
+//  - Billboard genre "number-one songs" lists (Wikipedia, per-decade/per-year) —
+//    billboard.com itself is behind a Tollbit paywall gateway for automated
+//    requests (confirmed HTTP 402 during planning) and can't be scraped directly
+//    any more, so this substitutes Wikipedia's own "number ones" list articles,
+//    which cover the same 4 genres (Mainstream Rock, Alternative, Hot Rap
+//    Songs, Dance/Electronic) back to each chart's launch. Narrower per-decade
+//    depth than a full year-end top-40 would have given, but same reliability
+//    tier as every other source here.
+//  - Rolling Stone's 500 Greatest Songs / 100 Greatest Hip-Hop Songs — best
+//    effort. rollingstone.com's gallery pages only expose ~50 of the full list
+//    as static HTML (a "fallback" render of one gallery page; the rest is
+//    JS-paginated with no discoverable public API) — degrades to a partial
+//    scrape rather than 0 rows, still useful "well-known enough" signal.
+//  - VH1's 100 Greatest Hard Rock Songs — full list, via a Fandom mirror
+//    (list.fandom.com) since the original VH1 special has no canonical page.
+//
+// Every network call is disk-cached under data/<edition>/raw/ so re-runs are
+// free. Logs counts only — never artist/title (spoiler hygiene, RESEARCH.md §8).
+import * as cheerio from "cheerio";
+import fs from "node:fs";
+import path from "node:path";
+import { DATA, ensureDir, writeJSON } from "./lib/paths.mjs";
+import { fetchCached, fetchJSONCached, sleep } from "./lib/http.mjs";
+
+const CHARTS_ALT = path.join(DATA, "charts-alt");
+const RAW = path.join(DATA, "raw");
+ensureDir(CHARTS_ALT);
+ensureDir(RAW);
+
+const CURRENT_YEAR = new Date().getFullYear();
+
+// ---------------------------------------------------------------------------
+// Wikipedia helpers
+// ---------------------------------------------------------------------------
+function wikiApiUrl(title) {
+  return `https://en.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(title)}&redirects=1&format=json&prop=text`;
+}
+
+async function fetchWikiPageHtml(title, cacheSlug) {
+  const cachePath = path.join(RAW, "wikipedia", `${cacheSlug}.json`);
+  const wasCached = fs.existsSync(cachePath);
+  // A sustained run of many requests (this file makes 60+) has been observed
+  // to degrade partway through (likely rate-limiting somewhere between here
+  // and Wikipedia) even though any single failing URL succeeds fine in
+  // isolation — pace generously and retry harder than the other sources here.
+  const r = await fetchJSONCached(wikiApiUrl(title), cachePath, { timeoutMs: 15000, retries: 2, retryDelayMs: 2000 });
+  if (!wasCached && !r.fromCache) await sleep(800); // polite pacing between live Wikipedia requests
+  if (!r.ok || !r.json?.parse?.text) return null;
+  return r.json.parse.text["*"];
+}
+
+// Strips footnote markers ([12]), the {{dagger}} "‡" year-end marker, and
+// surrounding curly/straight quotes that Wikipedia renders around song titles.
+function cleanText(s) {
+  return String(s || "")
+    .replace(/\[\d+\]/g, "")
+    .replace(/‡/g, "")
+    .trim();
+}
+
+// Wikipedia/rollingstone.com render both double (“ ”) and single (‘ ’) curly
+// quotes around titles depending on context, plus plain " / ' in some places.
+const QUOTE_CHARS = `"'“”‘’`;
+const OPEN_QUOTE_RE = new RegExp(`^[${QUOTE_CHARS}]`);
+const CLOSE_QUOTE_RE = new RegExp(`[${QUOTE_CHARS}]$`);
+
+function stripTitleQuotes(s) {
+  return cleanText(s).replace(OPEN_QUOTE_RE, "").replace(CLOSE_QUOTE_RE, "").trim();
+}
+
+function yearFromText(s) {
+  const m = String(s || "").match(/(19|20)\d{2}/);
+  return m ? Number(m[0]) : null;
+}
+
+// ---------------------------------------------------------------------------
+// Triple J Hottest 100 — one Wikipedia page per year, table.wikitable.sortable
+// with cols [#, Song, Artist, Country of origin]. Confirmed stable URL
+// pattern `Triple_J_Hottest_100,_<year>` (redirects to the canonical article
+// title, resolved via the API's redirects=1) across 1989-2023 during planning.
+// ---------------------------------------------------------------------------
+const TRIPLE_J_FIRST_YEAR = 1993; // annual "song of the year" format starts here;
+// 1989-1992 were one-off "of all time" polls with a different page shape.
+
+async function fetchTripleJ() {
+  const rows = [];
+  let failures = 0;
+  for (let year = TRIPLE_J_FIRST_YEAR; year <= CURRENT_YEAR - 1; year++) {
+    const title = `Triple J Hottest 100, ${year}`;
+    const html = await fetchWikiPageHtml(title, `triplej-${year}`);
+    if (!html) {
+      failures++;
+      continue;
+    }
+    const $ = cheerio.load(html);
+    $("sup.reference").remove();
+    const table = $("table.wikitable.sortable").first();
+    let yearRows = 0;
+    table.find("tr").each((_, tr) => {
+      const tds = $(tr).find("td");
+      if (tds.length < 3) return; // header row or malformed
+      const rank = parseInt($(tds[0]).text().trim(), 10);
+      const title_ = cleanText($(tds[1]).text());
+      const artist = cleanText($(tds[2]).text());
+      if (!artist || !title_ || !Number.isFinite(rank)) return;
+      rows.push({
+        artist,
+        title: title_,
+        year,
+        region: "INTL",
+        genre: "unknown",
+        sourceRank: rank,
+        sources: ["triplej_hottest100"],
+      });
+      yearRows++;
+    });
+    if (yearRows === 0) failures++;
+  }
+  if (failures > 0) {
+    console.warn(`[01_charts_alt] triplej_hottest100: ${failures} year(s) had no parseable table — skipped.`);
+  }
+  return rows;
+}
+
+// Triple J's "Hottest 100 of All Time" — one-off all-time-favourite polls
+// (1998, 2009), not per-year countdowns. Added to backfill 1960s/1970s
+// classic-rock depth the per-year countdowns (which only start in 1993, by
+// definition biased toward songs released not long before each year's vote)
+// structurally can't provide — confirmed during planning that the 2009 poll's
+// table carries a real Year column directly (cols: #, Song, Artist, Country
+// of origin, Year, ...), so no MusicBrainz resolution needed here.
+async function fetchTripleJAllTime(pollYear) {
+  const title = `Triple J Hottest 100 of All Time, ${pollYear}`;
+  const html = await fetchWikiPageHtml(title, `triplej-alltime-${pollYear}`);
+  if (!html) {
+    console.warn(`[01_charts_alt] triplej_hottest100_alltime: ${pollYear} poll page unavailable — 0 rows.`);
+    return [];
+  }
+  const $ = cheerio.load(html);
+  $("sup.reference").remove();
+  const table = $("table.wikitable.sortable").first();
+  const rows = [];
+  table.find("tr").each((_, tr) => {
+    const tds = $(tr).find("td");
+    if (tds.length < 5) return; // header row or malformed
+    const rank = parseInt($(tds[0]).text().trim(), 10);
+    const title_ = cleanText($(tds[1]).text());
+    const artist = cleanText($(tds[2]).text());
+    const year = yearFromText($(tds[4]).text());
+    if (!artist || !title_ || !year || !Number.isFinite(rank)) return;
+    rows.push({
+      artist,
+      title: title_,
+      year,
+      region: "INTL",
+      genre: "unknown",
+      sourceRank: rank,
+      sources: ["triplej_hottest100_alltime"],
+    });
+  });
+  return rows;
+}
+
+// ---------------------------------------------------------------------------
+// Billboard genre "number-one songs" lists (Wikipedia substitute for the
+// blocked billboard.com year-end pages).
+// ---------------------------------------------------------------------------
+
+// Flat year-sectioned tables: a `table.wikitable` where most rows are
+// [issueDateOrNo, Song, Artist(s), ...] data rows, interspersed with a
+// `!colspan=N|<year>...` section-header row per year that carries the year
+// (individual "Issue date" cells only have month/day, e.g. "January 2").
+// Confirmed shape (Mainstream Rock 2010s page) during planning; the sibling
+// decade/genre pages follow the same "List of Billboard ... number ones"
+// template convention.
+async function fetchNumberOneByYearSection(title, cacheSlug, genreTag, sourceName) {
+  const html = await fetchWikiPageHtml(title, cacheSlug);
+  if (!html) return [];
+  const $ = cheerio.load(html);
+  $("sup.reference").remove();
+  const rows = [];
+  let currentYear = null;
+  $("table.wikitable").each((_, table) => {
+    $(table)
+      .find("tr")
+      .each((__, tr) => {
+        const cells = $(tr).find("th,td");
+        if (cells.length === 1) {
+          const y = yearFromText($(cells[0]).text());
+          if (y) currentYear = y;
+          return;
+        }
+        if (cells.length < 3 || cells.length > 5) return;
+        // [Issue date, Song, Artist(s), Weeks...] — Song/Artist are always
+        // the 2nd/3rd cell regardless of exact column count.
+        const songText = cleanText($(cells[1]).text());
+        const artistText = cleanText($(cells[2]).text());
+        if (!songText || !artistText || !currentYear) return;
+        rows.push({
+          artist: artistText,
+          title: stripTitleQuotes(songText),
+          year: currentYear,
+          region: "INTL",
+          genre: genreTag,
+          sourceRank: null, // these are #1 hits, not a ranked list — no rank signal
+          sources: [sourceName],
+        });
+      });
+  });
+  return rows;
+}
+
+// Flat, non-sectioned table (a single year already): [No., Title, Artist(s)].
+async function fetchNumberOneFlatYear(title, cacheSlug, year, genreTag, sourceName) {
+  const html = await fetchWikiPageHtml(title, cacheSlug);
+  if (!html) return [];
+  const $ = cheerio.load(html);
+  $("sup.reference").remove();
+  const rows = [];
+  const table = $("table.wikitable").first();
+  table.find("tr").each((_, tr) => {
+    const tds = $(tr).find("td");
+    if (tds.length < 3) return;
+    const rank = parseInt($(tds[0]).text().trim(), 10);
+    const titleText = cleanText($(tds[1]).text());
+    const artistText = cleanText($(tds[2]).text());
+    if (!titleText || !artistText || !Number.isFinite(rank)) return;
+    rows.push({
+      artist: artistText,
+      title: stripTitleQuotes(titleText),
+      year,
+      region: "INTL",
+      genre: genreTag,
+      sourceRank: rank,
+      sources: [sourceName],
+    });
+  });
+  return rows;
+}
+
+// Artist-grouped table with rowspan (Dance/Electronic number-ones): the
+// Total/Artist/Ref columns only appear on the first row of each artist's
+// rowspan group; continuation rows carry just [Song, Peak date, Weeks].
+// Confirmed shape during planning (List of artists who reached number one on
+// the Hot Dance/Electronic Songs).
+async function fetchDanceElectronicNumberOnes() {
+  const title = "List of artists who reached number one on the Hot Dance/Electronic Songs";
+  const html = await fetchWikiPageHtml(title, "dance-electronic-number-ones");
+  if (!html) return [];
+  const $ = cheerio.load(html);
+  $("sup.reference").remove();
+  const rows = [];
+  // The page has 2 wikitables; the data table is the sortable one.
+  const table = $("table.wikitable.sortable").first();
+  let currentArtist = null;
+  table.find("tr").each((_, tr) => {
+    const cells = $(tr).find("th,td");
+    if (cells.length === 0) return;
+    if (cells.length >= 5) {
+      // New artist group: [Total, Artist, Song, Peak date, Weeks, Ref?]
+      currentArtist = cleanText($(cells[1]).text());
+      const songText = stripTitleQuotes($(cells[2]).text());
+      const year = yearFromText($(cells[3]).text());
+      if (currentArtist && songText && year) {
+        rows.push({
+          artist: currentArtist,
+          title: songText,
+          year,
+          region: "INTL",
+          genre: "electronic",
+          sourceRank: null,
+          sources: ["billboard_dance_electronic_no1"],
+        });
+      }
+      return;
+    }
+    if (cells.length >= 2 && cells.length <= 4 && currentArtist) {
+      // Continuation row for the same artist: [Song, Peak date, Weeks]
+      const songText = stripTitleQuotes($(cells[0]).text());
+      const year = yearFromText($(cells[1]).text());
+      if (songText && year) {
+        rows.push({
+          artist: currentArtist,
+          title: songText,
+          year,
+          region: "INTL",
+          genre: "electronic",
+          sourceRank: null,
+          sources: ["billboard_dance_electronic_no1"],
+        });
+      }
+    }
+  });
+  return rows;
+}
+
+async function fetchBillboardGenreNumberOnes() {
+  const rows = [];
+
+  // Mainstream Rock — 1981 chart launch.
+  for (const decade of ["1980s", "1990s", "2000s", "2010s", "2020s"]) {
+    const r = await fetchNumberOneByYearSection(
+      `List of Billboard Mainstream Rock number-one songs of the ${decade}`,
+      `mainstream-rock-${decade}`,
+      "rock",
+      "billboard_mainstream_rock_no1",
+    );
+    rows.push(...r);
+  }
+
+  // Alternative / Modern Rock — chart renamed across its history; Wikipedia
+  // splits the "number ones" list pages under the name used at the time.
+  const altPages = [
+    ["List of Billboard Modern Rock Tracks number ones of the 1980s", "modern-rock-1980s"],
+    ["List of Billboard Modern Rock Tracks number ones of the 1990s", "modern-rock-1990s"],
+    ["List of Billboard Modern Rock Tracks number ones of the 2000s", "modern-rock-2000s"],
+    ["List of Billboard Alternative Songs number ones of the 2010s", "alternative-2010s"],
+    ["List of Billboard Alternative Airplay number ones of the 2020s", "alternative-2020s"],
+  ];
+  for (const [pageTitle, slug] of altPages) {
+    const r = await fetchNumberOneByYearSection(pageTitle, slug, "rock", "billboard_alternative_no1");
+    rows.push(...r);
+  }
+
+  // Hot Rap Songs — decade pages for pre-2009 depth, per-year year-end pages
+  // (top 25-50) for 2009+ where Wikipedia has them.
+  const rapDecadePages = [
+    ["List of Billboard number-one rap singles of the 1980s and 1990s", "rap-1980s-1990s"],
+    ["List of Billboard number-one rap singles of the 2000s", "rap-2000s"],
+    ["List of Billboard Hot Rap Songs number ones of the 2010s", "rap-2010s"],
+  ];
+  for (const [pageTitle, slug] of rapDecadePages) {
+    const r = await fetchNumberOneByYearSection(pageTitle, slug, "hiphop", "billboard_hot_rap_no1");
+    rows.push(...r);
+  }
+  let rapYearEndFailures = 0;
+  for (let year = 2009; year <= CURRENT_YEAR - 1; year++) {
+    const r = await fetchNumberOneFlatYear(
+      `Billboard Year-End Hot Rap Songs of ${year}`,
+      `rap-yearend-${year}`,
+      year,
+      "hiphop",
+      "billboard_hot_rap_yearend",
+    );
+    if (r.length === 0) rapYearEndFailures++;
+    rows.push(...r);
+  }
+  if (rapYearEndFailures > 0) {
+    console.warn(`[01_charts_alt] billboard_hot_rap_yearend: ${rapYearEndFailures} year(s) unavailable — skipped.`);
+  }
+
+  // Dance/Electronic — single artist-grouped page, chart launched Jan 2013.
+  rows.push(...(await fetchDanceElectronicNumberOnes()));
+
+  return rows;
+}
+
+// ---------------------------------------------------------------------------
+// Rolling Stone galleries — best-effort. rollingstone.com's gallery pages
+// only render ~50 items as static "fallback" HTML (the rest is client-side
+// paginated with no discoverable public API); this scrapes whatever static
+// HTML gives rather than failing outright. Not fatal on a shape mismatch.
+// ---------------------------------------------------------------------------
+async function fetchRollingStoneGallery(url, cacheSlug, genreTag, sourceName, expectedApprox) {
+  const cachePath = path.join(RAW, "rollingstone", `${cacheSlug}.html`);
+  const r = await fetchCached(url, cachePath, { timeoutMs: 20000, retries: 1 });
+  if (!r.ok) {
+    console.warn(`[01_charts_alt] ${sourceName}: fetch failed (${r.error?.message || r.status}) — 0 rows.`);
+    return [];
+  }
+  const $ = cheerio.load(r.text);
+  const rows = [];
+  $(".pmc-fallback-list-item").each((i, el) => {
+    const text = cleanText($(el).clone().find("img,figure,span").remove().end().text());
+    // Observed pattern: "Artist Name, 'Song Title'" (curly single/double or straight quotes).
+    const m = text.match(new RegExp(`^(.+?),\\s*[${QUOTE_CHARS}](.+?)[${QUOTE_CHARS}]`));
+    if (!m) return;
+    rows.push({
+      artist: cleanText(m[1]),
+      title: cleanText(m[2]),
+      year: null, // RS galleries don't list a year; resolved later via MusicBrainz.
+      region: "INTL",
+      genre: genreTag,
+      sourceRank: null,
+      sources: [sourceName],
+    });
+  });
+  if (Math.abs(rows.length - expectedApprox) > expectedApprox * 0.6) {
+    console.warn(
+      `[01_charts_alt] ${sourceName}: scraped ${rows.length} entries (partial — rollingstone.com only exposes ` +
+        `part of the gallery as static HTML) — using what's available, not fatal.`,
+    );
+  }
+  return rows;
+}
+
+// ---------------------------------------------------------------------------
+// VH1's 100 Greatest Hard Rock Songs — via a Fandom mirror (list.fandom.com),
+// full list. table.wikitable, rows [rank, artist, "title"].
+// ---------------------------------------------------------------------------
+async function fetchVh1HardRock() {
+  const url = "https://list.fandom.com/wiki/VH1_Greatest_Hard_Rock_Songs";
+  const cachePath = path.join(RAW, "vh1", "hard-rock-songs.html");
+  const r = await fetchCached(url, cachePath, { timeoutMs: 20000, retries: 1 });
+  if (!r.ok) {
+    console.warn(`[01_charts_alt] vh1_hard_rock: fetch failed (${r.error?.message || r.status}) — 0 rows.`);
+    return [];
+  }
+  const $ = cheerio.load(r.text);
+  const rows = [];
+  $("table.wikitable")
+    .first()
+    .find("tr")
+    .each((_, tr) => {
+      const tds = $(tr).find("td");
+      if (tds.length < 3) return;
+      const rank = parseInt($(tds[0]).text().trim(), 10);
+      const artist = cleanText($(tds[1]).text());
+      const title = stripTitleQuotes($(tds[2]).text());
+      if (!artist || !title || !Number.isFinite(rank)) return;
+      rows.push({
+        artist,
+        title,
+        year: null,
+        region: "INTL",
+        genre: "rock",
+        sourceRank: rank,
+        sources: ["vh1_hard_rock"],
+      });
+    });
+  if (rows.length < 50) {
+    console.warn(`[01_charts_alt] vh1_hard_rock: only ${rows.length} rows parsed (expected ~100) — page layout may have changed.`);
+  }
+  return rows;
+}
+
+// ---------------------------------------------------------------------------
+async function main() {
+  const results = {};
+
+  console.log("[01_charts_alt] fetching triplej_hottest100...");
+  results.triplej_hottest100 = await fetchTripleJ();
+  console.log(`[01_charts_alt] triplej_hottest100: ${results.triplej_hottest100.length} rows.`);
+
+  console.log("[01_charts_alt] fetching triplej_hottest100_alltime...");
+  results.triplej_hottest100_alltime = [
+    ...(await fetchTripleJAllTime(1998)),
+    ...(await fetchTripleJAllTime(2009)),
+  ];
+  console.log(`[01_charts_alt] triplej_hottest100_alltime: ${results.triplej_hottest100_alltime.length} rows.`);
+
+  console.log("[01_charts_alt] fetching billboard genre number-one lists (Wikipedia)...");
+  results.billboard_genre_no1 = await fetchBillboardGenreNumberOnes();
+  console.log(`[01_charts_alt] billboard_genre_no1: ${results.billboard_genre_no1.length} rows.`);
+
+  console.log("[01_charts_alt] fetching rolling_stone_500 (best-effort)...");
+  results.rolling_stone_500 = await fetchRollingStoneGallery(
+    "https://www.rollingstone.com/music/music-lists/best-songs-of-all-time-1224767/",
+    "rs500",
+    "unknown",
+    "rolling_stone_500",
+    500,
+  );
+  console.log(`[01_charts_alt] rolling_stone_500: ${results.rolling_stone_500.length} rows.`);
+
+  console.log("[01_charts_alt] fetching rolling_stone_hiphop100 (best-effort)...");
+  results.rolling_stone_hiphop100 = await fetchRollingStoneGallery(
+    "https://www.rollingstone.com/music/music-lists/100-greatest-hip-hop-songs-of-all-time-105784/",
+    "rs-hiphop100",
+    "hiphop",
+    "rolling_stone_hiphop100",
+    100,
+  );
+  console.log(`[01_charts_alt] rolling_stone_hiphop100: ${results.rolling_stone_hiphop100.length} rows.`);
+
+  console.log("[01_charts_alt] fetching vh1_hard_rock...");
+  results.vh1_hard_rock = await fetchVh1HardRock();
+  console.log(`[01_charts_alt] vh1_hard_rock: ${results.vh1_hard_rock.length} rows.`);
+
+  for (const [name, rows] of Object.entries(results)) {
+    writeJSON(path.join(CHARTS_ALT, `${name}.json`), rows);
+  }
+
+  const total = Object.values(results).reduce((n, rows) => n + rows.length, 0);
+  console.log(`[01_charts_alt] done — ${total} total rows across ${Object.keys(results).length} sources.`);
+}
+
+main().catch((e) => {
+  console.error("[01_charts_alt] fatal:", e.message);
+  process.exit(1);
+});

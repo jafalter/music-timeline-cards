@@ -5,7 +5,12 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, "..", "..");
-export const DATA = path.join(ROOT, "data");
+// Edition-namespaced when EDITION_NAME is set (e.g. "edition-02" -> data/edition-02/),
+// else the flat data/ Edition 1 has always used — keeps Edition 1's on-disk scratch
+// files untouched by default.
+export const DATA = process.env.EDITION_NAME
+  ? path.join(ROOT, "data", process.env.EDITION_NAME)
+  : path.join(ROOT, "data");
 export const EDITIONS = path.join(ROOT, "editions");
 export const CONFIG = path.join(ROOT, "pipeline", "config");
 export const TEMPLATES = path.join(ROOT, "templates");

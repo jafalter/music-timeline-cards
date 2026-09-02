@@ -286,3 +286,88 @@ song + year chosen per band is a spoiler and will **not** appear in any doc/log.
   owned Hitster Classic/Rock decks, pick a *different* song by that artist not in
   those decks.
 - These 13 count toward the ~500 total.
+
+## 13. Edition 2 — Rock/Hip-Hop/Electronic expansion (2026-09)
+
+Second, standalone edition (~300 cards, 1960–2026, skewed Rock/Hip-Hop/Electronic).
+Full design in `PLAN-edition-02.md`; findings from actually building it below.
+
+### 13.1 Motivation
+
+1. **Wrong printed years from remasters** — Edition 1's friend-band picks resolved
+   `year` from Deezer album lookups, which frequently land on a
+   remastered/anniversary reissue rather than the original release. Fixed
+   structurally for Edition 2 via MusicBrainz (§13.3).
+2. **Pop-dominated deck** — Edition 1's sources are singles/airplay charts, which
+   structurally under-represent album-era rock acts. Needs different *sources*,
+   not just different quotas.
+
+### 13.2 Billboard.com is no longer scrapable — Wikipedia substitute
+
+The original plan called for scraping billboard.com's genre year-end charts
+directly (Mainstream Rock, Alternative Airplay, Hot Rap Songs, Dance/Electronic
+Songs). Confirmed during implementation: billboard.com (and rollingstone.com,
+same publisher family) now sits behind a **Tollbit** paywall/licensing gateway for
+automated requests — a plain fetch returns **HTTP 402 Payment Required**, even
+with a browser `User-Agent`.
+
+**Resolution:** Wikipedia hosts equivalent "number-one songs" list articles for
+all four genres (e.g. *List of Billboard Mainstream Rock number-one songs of the
+2010s*, *List of Billboard Alternative Airplay number ones of the 2020s*, *List of
+Billboard Hot Rap Songs number ones of the 2010s* / *Billboard Year-End Hot Rap
+Songs of \<year>* for 2009+, *List of artists who reached number one on the Hot
+Dance/Electronic Songs*), scraped the same way as Triple J (MediaWiki
+`action=parse` API + cheerio). Trade-off: these list only #1 hits, a narrower
+candidate pool per decade than a full year-end top-40/100 would have given.
+User-approved swap (asked explicitly given it changed a "confirmed direction").
+
+`rollingstone.com`'s own gallery pages (RS500, RS 100 Greatest Hip-Hop Songs) are
+reachable with a plain browser-UA `fetch` (unlike billboard.com — HTTP 200, not
+402) but only render ~50 of the full list as static "fallback" HTML; the rest is
+client-side paginated with no discoverable public API (checked the page's
+`wp-json` REST endpoints — the list-item relationship isn't exposed there either).
+Scraped as **best-effort partial** (whatever the static HTML gives), same
+graceful-degradation posture as UK Official Charts in Edition 1.
+
+`list.fandom.com` (VH1's 100 Greatest Hard Rock Songs mirror) intermittently
+returned **HTTP 403** to Node's `fetch()` while a plain `curl` with the same
+headers got 200 — looked like a Cloudflare bot-fingerprint block at first, but
+cleared up on a later retry with no code change, so it's flaky rather than a hard
+block. Handled the same way as the existing UK Official Charts source: non-fatal,
+retried on re-run, cache-backed so a re-run only pays for what's still missing.
+
+### 13.3 MusicBrainz year resolution — recording search doesn't work, release-group search does
+
+Verified against known remaster-prone tracks before wiring into the selector.
+MusicBrainz's **recording** search (`/ws/2/recording?query=artist:...
+AND recording:...`) returns hundreds of matches for a well-known song — mostly
+unrelated live bootlegs, covers, and remixes — each carrying its own
+`first-release-date`, most of them wrong for "when was this song originally
+released." Not usable directly.
+
+The **release-group** search (`/ws/2/release-group?query=artist:...
+AND releasegroup:...`) is reliable: filter to `primary-type` in
+{Single, Album, EP} with no {Compilation, Live, Remix, DJ-mix, Soundtrack, Demo}
+`secondary-types`, take the **earliest** `first-release-date` among artist-matched
+results. Confirmed correct against two known remaster traps — a query for a
+Queen song correctly returned its true 1975 release year (not a 2002-dated
+compilation match), and a query for a Nirvana song correctly returned 1991 (not a
+2003 reissue-single match).
+
+### 13.4 1960s/1970s candidate supply is genuinely thin
+
+None of the per-year/per-decade Wikipedia chart sources reach earlier than ~1981
+(Billboard genre charts) or 1993 (Triple J's annual format). Pre-1980s coverage
+depends entirely on the "greatest songs of all time"-style lists (RS500, VH1 Hard
+Rock, RS Hip-Hop) — which, once resolved via MusicBrainz, turned out to skew
+younger than expected (most entries in even an "all-time" list resolve to the
+1990s–2010s). Added **Triple J's "Hottest 100 of All Time"** one-off polls (1998
+and 2009 — distinct from the annual countdown) as a further source specifically
+for this gap: fan-voted all-time favourites among a rock/alternative-leaning
+audience, and its Wikipedia table carries a real `Year` column directly (no
+MusicBrainz resolution needed for these). Still not deep: `quotas-alt.json`'s
+1960s/1970s decade targets were reduced from the original plan's 20/45 to a
+supply-realistic 15/35 after the first real `charts:alt`/`select:alt` run, per
+the plan's own "revisit once real candidate-pool sizes are known" note — the
+surplus was redirected to 1980s (which has ample supply) rather than left to
+`quota.mjs`'s cross-decade borrow silently over-fill it.

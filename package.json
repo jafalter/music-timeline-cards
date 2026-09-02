@@ -9,8 +9,10 @@
   },
   "scripts": {
     "charts": "node --env-file=.env pipeline/01_charts.mjs",
+    "charts:alt": "node --env-file=.env pipeline/01_charts_alt.mjs",
     "exclusions": "node --env-file=.env pipeline/02_exclusions.mjs",
     "select": "node --env-file=.env pipeline/03_select.mjs",
+    "select:alt": "node --env-file=.env pipeline/03_select_alt.mjs",
     "resolve": "node --env-file=.env pipeline/04_resolve.mjs",
     "render": "node --env-file=.env pipeline/05_render.mjs",
     "seal": "node --env-file=.env pipeline/06_seal.mjs",

@@ -47,7 +47,7 @@ function buildCardsTypst(selection) {
   return `#let cards = (\n${entries.join("\n")}\n)`;
 }
 
-async function writeCardsTyp(selection) {
+async function writeCardsTyp(selection, typPath) {
   const template = fs.readFileSync(path.join(TEMPLATES, "card.typ"), "utf8");
   const cardsBlock = buildCardsTypst(selection);
   const placeholderRe = /^#let cards = \(\).*$/m;
@@ -55,21 +55,20 @@ async function writeCardsTyp(selection) {
     throw new Error("templates/card.typ: CARDS placeholder not found — did the template change shape?");
   }
   const filled = template.replace(placeholderRe, cardsBlock);
-  const outPath = path.join(ROOT, "cards.typ");
-  fs.writeFileSync(outPath, filled, "utf8");
-  return outPath;
+  fs.writeFileSync(typPath, filled, "utf8");
+  return typPath;
 }
 
-async function compilePdf(typPath) {
+async function compilePdf(typPath, pdfPath) {
   const typst = await resolveBinary("typst");
   if (!typst) {
+    const pdfName = path.basename(pdfPath);
     console.warn(
-      "[05_render] typst CLI not found on PATH — cards.typ was written but not compiled. " +
-        "Install typst (https://typst.app) and run: typst compile cards.typ cards.pdf",
+      `[05_render] typst CLI not found on PATH — ${path.basename(typPath)} was written but not compiled. ` +
+        `Install typst (https://typst.app) and run: typst compile ${path.basename(typPath)} ${pdfName}`,
     );
     return false;
   }
-  const pdfPath = path.join(ROOT, "cards.pdf");
   await execFileAsync(typst, ["compile", typPath, pdfPath], { cwd: ROOT, timeout: 120000 });
   return true;
 }
@@ -92,15 +91,20 @@ async function main() {
   const generated = await generateQrCodes(selection);
   console.log(`[05_render] QR codes: ${generated} generated, ${withUrl - generated} already cached.`);
 
-  console.log("[05_render] writing cards.typ...");
-  const typPath = await writeCardsTyp(selection);
+  const editionName = process.env.EDITION_NAME;
+  const outBase = editionName ? `cards-${editionName}` : "cards";
+  const typPath = path.join(ROOT, `${outBase}.typ`);
+  const pdfPath = path.join(ROOT, `${outBase}.pdf`);
+
+  console.log(`[05_render] writing ${outBase}.typ...`);
+  await writeCardsTyp(selection, typPath);
 
   console.log("[05_render] compiling PDF via typst...");
-  const compiled = await compilePdf(typPath);
+  const compiled = await compilePdf(typPath, pdfPath);
   if (compiled) {
-    console.log(`[05_render] done — cards.pdf compiled (${withUrl} cards).`);
+    console.log(`[05_render] done — ${outBase}.pdf compiled (${withUrl} cards).`);
   } else {
-    console.log(`[05_render] cards.typ written (${withUrl} cards) — compile manually once typst is installed.`);
+    console.log(`[05_render] ${outBase}.typ written (${withUrl} cards) — compile manually once typst is installed.`);
   }
 }
 

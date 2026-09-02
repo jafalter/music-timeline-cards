@@ -1,0 +1,28 @@
+{
+  "_comment": "Edition 2 soft distribution targets. See PLAN-edition-02.md §4. Numbers are tunable here (not in code). Seed-artist picks (alt-artists.json, 21) are separate and NOT counted in these decade targets. Decade targets re-tuned after the first real charts:alt/select:alt run: 1960s/1970s candidate supply is genuinely thin across every available scrapable source (Triple J per-year starts 1993; Billboard genre charts start ~1981; pre-1981 coverage depends entirely on the ~250 combined RS500/RS-hiphop/VH1/Triple-J-all-time entries, most of which resolve to later decades) — targets below reflect what real candidate pools can actually support rather than an unreachable number that just gets silently backfilled from an oversupplied decade by quota.mjs's cross-decade borrow.",
+  "totalCards": 300,
+  "seedPicks": 21,
+  "generalTarget": 280,
+  "decades": {
+    "1960s": 15,
+    "1970s": 35,
+    "1980s": 55,
+    "1990s": 50,
+    "2000s": 45,
+    "2010s": 50,
+    "2020s": 30
+  },
+  "region": {
+    "_comment": "No AT/DE region quota for this edition (international-alternative sources) — all general picks land in INTL.",
+    "austria": 0,
+    "germany": 0
+  },
+  "genres": {
+    "_comment": "Soft targets only; decade-aware availability handled in code (rock-only pre-1980s, etc.). Unknown-genre well-known tracks are eligible. No 'pop' target — that's the point of this edition.",
+    "targets": ["rock", "hiphop", "electronic"],
+    "electronicFromDecade": "1980s",
+    "hiphopFromDecade": "1980s"
+  },
+  "maxSongsPerArtist": 4,
+  "seed": 20260707
+}

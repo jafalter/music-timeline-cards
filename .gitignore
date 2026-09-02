@@ -7,6 +7,8 @@
 /data/
 cards.typ
 cards.pdf
+cards-*.typ
+cards-*.pdf
 
 # Node
 node_modules/
