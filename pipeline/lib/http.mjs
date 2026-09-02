@@ -56,13 +56,30 @@ export async function fetchCached(
   return { ok: false, status: 0, text: "", error: lastErr, fromCache: false };
 }
 
-export async function fetchJSONCached(url, cachePath, opts) {
-  const r = await fetchCached(url, cachePath, opts);
-  if (!r.ok) return { ...r, json: null };
-  try {
-    return { ...r, json: JSON.parse(r.text) };
-  } catch (e) {
-    return { ...r, ok: false, error: e, json: null };
+// Some JSON APIs (Deezer included) answer rate-limit/quota errors with HTTP 200
+// and an `{"error":...}` body — fetchCached has no way to know that isn't a
+// valid payload, so it would cache the error forever. Detect that envelope,
+// evict it from the cache, and retry with backoff instead of caching it.
+export async function fetchJSONCached(url, cachePath, opts = {}) {
+  const maxAttempts = 3;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const r = await fetchCached(url, cachePath, opts);
+    if (!r.ok) return { ...r, json: null };
+    let json;
+    try {
+      json = JSON.parse(r.text);
+    } catch (e) {
+      return { ...r, ok: false, error: e, json: null };
+    }
+    if (json && json.error) {
+      if (cachePath && fs.existsSync(cachePath)) fs.unlinkSync(cachePath);
+      if (attempt < maxAttempts - 1) {
+        await sleep(1500 * (attempt + 1));
+        continue;
+      }
+      return { ...r, ok: false, fromCache: false, error: new Error(json.error.message || "API error"), json: null };
+    }
+    return { ...r, json };
   }
 }
 
