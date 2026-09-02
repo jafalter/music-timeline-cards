@@ -60,16 +60,29 @@ export async function fetchCached(
 // and an `{"error":...}` body — fetchCached has no way to know that isn't a
 // valid payload, so it would cache the error forever. Detect that envelope,
 // evict it from the cache, and retry with backoff instead of caching it.
+// `isPermanentJsonError` lets a caller mark an error envelope as NOT worth
+// retrying (e.g. MediaWiki answers a nonexistent page with 200 +
+// {"error":{"code":"missingtitle"}}). Without it, every speculative title
+// this pipeline probes costs 3 live requests plus backoff sleeps on EVERY
+// run, forever, since the error body is never cached.
 export async function fetchJSONCached(url, cachePath, opts = {}) {
+  const { isPermanentJsonError, ...fetchOpts } = opts;
   const maxAttempts = 3;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const r = await fetchCached(url, cachePath, opts);
+    const r = await fetchCached(url, cachePath, fetchOpts);
     if (!r.ok) return { ...r, json: null };
     let json;
     try {
       json = JSON.parse(r.text);
     } catch (e) {
+      // A truncated body or an HTML error page written into a .json cache
+      // would otherwise be re-read verbatim on every future run.
+      if (cachePath && fs.existsSync(cachePath)) fs.unlinkSync(cachePath);
       return { ...r, ok: false, error: e, json: null };
+    }
+    if (json && json.error && isPermanentJsonError?.(json)) {
+      // Keep it cached: this answer won't change on a retry.
+      return { ...r, ok: false, error: new Error(json.error.code || "permanent API error"), json: null };
     }
     if (json && json.error) {
       if (cachePath && fs.existsSync(cachePath)) fs.unlinkSync(cachePath);

@@ -61,16 +61,22 @@ export function selectForDecade(decadeKey, candidates, target, quotas, artistCou
 
 // Fills any remaining shortfall (adjacent-decade borrow, PLAN.md §5) from a
 // pooled leftover list, honoring only the artist cap.
+//
+// CONSUMES from `leftovers`: callers pass the SAME pooled array once per
+// short decade, so a borrowed candidate must be removed from it. A previous
+// version only deduped within a single call, which let two different decades
+// borrow the identical candidate and put the same song on two cards.
 export function borrowFill(need, leftovers, artistCounts, maxPerArtist) {
   const extra = [];
-  const pickedSet = new Set();
-  for (const c of leftovers) {
-    if (need <= 0) break;
-    if (pickedSet.has(c)) continue;
+  for (let i = 0; i < leftovers.length && need > 0; ) {
+    const c = leftovers[i];
     const artistKey = normalizeArtist(c.artist);
-    if ((artistCounts.get(artistKey) || 0) >= maxPerArtist) continue;
+    if ((artistCounts.get(artistKey) || 0) >= maxPerArtist) {
+      i++;
+      continue;
+    }
     extra.push(c);
-    pickedSet.add(c);
+    leftovers.splice(i, 1);
     artistCounts.set(artistKey, (artistCounts.get(artistKey) || 0) + 1);
     need--;
   }

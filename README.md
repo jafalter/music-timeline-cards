@@ -65,6 +65,12 @@ npm run render      # 05 — unchanged; writes cards-edition-02.pdf/.typ (never 
 npm run seal        # 06 — unchanged; writes editions/edition-02.enc
 ```
 
+> **Rebuilding an existing edition:** card ids are reassigned on every full
+> selection rebuild, and stage 5 skips QR codes whose `<id>.png` already
+> exists — so delete `data/<edition>/qr/` (and `data/<edition>/selection.json`,
+> which stage 3 otherwise only appends to) before rebuilding, or the deck gets
+> rendered with the previous run's QR images.
+
 `charts:alt`/`select:alt` swap in a different source blend (Wikipedia chart/list
 scrapes + MusicBrainz year resolution, see RESEARCH.md §13) and config
 (`pipeline/config/quotas-alt.json`, `pipeline/config/alt-artists.json`) — stages

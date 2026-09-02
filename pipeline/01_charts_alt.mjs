@@ -26,6 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DATA, ensureDir, writeJSON } from "./lib/paths.mjs";
 import { fetchCached, fetchJSONCached, sleep } from "./lib/http.mjs";
+import { normalizeTitle } from "./lib/normalize.mjs";
 
 const CHARTS_ALT = path.join(DATA, "charts-alt");
 const RAW = path.join(DATA, "raw");
@@ -48,7 +49,14 @@ async function fetchWikiPageHtml(title, cacheSlug) {
   // to degrade partway through (likely rate-limiting somewhere between here
   // and Wikipedia) even though any single failing URL succeeds fine in
   // isolation — pace generously and retry harder than the other sources here.
-  const r = await fetchJSONCached(wikiApiUrl(title), cachePath, { timeoutMs: 15000, retries: 2, retryDelayMs: 2000 });
+  const r = await fetchJSONCached(wikiApiUrl(title), cachePath, {
+    timeoutMs: 15000,
+    retries: 2,
+    retryDelayMs: 2000,
+    // A page that doesn't exist won't start existing on retry — cache the
+    // answer so speculative titles cost one request, not three per run.
+    isPermanentJsonError: (json) => ["missingtitle", "invalidtitle", "nosuchpageid"].includes(json.error?.code),
+  });
   if (!wasCached && !r.fromCache) await sleep(800); // polite pacing between live Wikipedia requests
   if (!r.ok || !r.json?.parse?.text) return null;
   return r.json.parse.text["*"];
@@ -69,14 +77,29 @@ const QUOTE_CHARS = `"'“”‘’`;
 const OPEN_QUOTE_RE = new RegExp(`^[${QUOTE_CHARS}]`);
 const CLOSE_QUOTE_RE = new RegExp(`[${QUOTE_CHARS}]$`);
 
+// Wikipedia song cells frequently carry a trailing credit annotation after the
+// quoted title — `"Cold Heart (Pnau remix)" (Elton John and Dua Lipa)` — so
+// naively stripping only the outer quotes leaves a stray quote plus an artist
+// list inside the TITLE, which then gets printed on the card. When the cell
+// opens with a quote, keep only that first quoted span.
 function stripTitleQuotes(s) {
-  return cleanText(s).replace(OPEN_QUOTE_RE, "").replace(CLOSE_QUOTE_RE, "").trim();
+  const t = cleanText(s);
+  const quoted = t.match(new RegExp(`^[${QUOTE_CHARS}](.+?)[${QUOTE_CHARS}]`));
+  if (quoted) return quoted[1].trim();
+  return t.replace(OPEN_QUOTE_RE, "").replace(CLOSE_QUOTE_RE, "").trim();
 }
 
 function yearFromText(s) {
   const m = String(s || "").match(/(19|20)\d{2}/);
   return m ? Number(m[0]) : null;
 }
+
+// Rows from "number one songs" lists have no per-row rank — but every one of
+// them literally topped its chart, so they rank as 1. Leaving them unranked
+// sorted them behind every ranked row (null -> 9999 in the selector), which
+// is why the Dance/Electronic chart — the ONLY electronic source — never won
+// a single slot in an edition that names electronic as a target genre.
+const NUMBER_ONE_RANK = 1;
 
 // ---------------------------------------------------------------------------
 // Triple J Hottest 100 — one Wikipedia page per year, table.wikitable.sortable
@@ -105,7 +128,7 @@ async function fetchTripleJ() {
       const tds = $(tr).find("td");
       if (tds.length < 3) return; // header row or malformed
       const rank = parseInt($(tds[0]).text().trim(), 10);
-      const title_ = cleanText($(tds[1]).text());
+      const title_ = stripTitleQuotes($(tds[1]).text());
       const artist = cleanText($(tds[2]).text());
       if (!artist || !title_ || !Number.isFinite(rank)) return;
       rows.push({
@@ -149,7 +172,7 @@ async function fetchTripleJAllTime(pollYear) {
     const tds = $(tr).find("td");
     if (tds.length < 5) return; // header row or malformed
     const rank = parseInt($(tds[0]).text().trim(), 10);
-    const title_ = cleanText($(tds[1]).text());
+    const title_ = stripTitleQuotes($(tds[1]).text());
     const artist = cleanText($(tds[2]).text());
     const year = yearFromText($(tds[4]).text());
     if (!artist || !title_ || !year || !Number.isFinite(rank)) return;
@@ -171,47 +194,74 @@ async function fetchTripleJAllTime(pollYear) {
 // blocked billboard.com year-end pages).
 // ---------------------------------------------------------------------------
 
-// Flat year-sectioned tables: a `table.wikitable` where most rows are
-// [issueDateOrNo, Song, Artist(s), ...] data rows, interspersed with a
-// `!colspan=N|<year>...` section-header row per year that carries the year
-// (individual "Issue date" cells only have month/day, e.g. "January 2").
-// Confirmed shape (Mainstream Rock 2010s page) during planning; the sibling
-// decade/genre pages follow the same "List of Billboard ... number ones"
-// template convention.
+// "Number ones" list tables. These pages come in (at least) two column
+// layouts, so columns are located by HEADER TEXT rather than fixed index:
+//   - Mainstream Rock:  [Issue date, Song, Artist(s), Weeks]  — the date cell
+//     holds only month/day ("January 2"), and the year comes from a
+//     `!colspan=N|<year>` section-header row that precedes each year's block.
+//   - Alternative / Modern Rock / Rap decades:
+//     [Song, Artist, "Reached number one", Weeks, (Ref)] — no section-header
+//     rows at all; the year lives in the "Reached number one" date cell.
+// An earlier version hardcoded the Mainstream Rock layout (cells[1]/cells[2]
+// + section-header year) and silently produced ZERO rows for every page using
+// the second layout — a whole genre pillar dropped without a warning. Locating
+// columns by header also means tables without Song/Artist headers (per-page
+// "artists with most number ones" stats tables) are skipped instead of parsed
+// into garbage rows.
+function findColumnIndexes($, headerRow) {
+  const headers = $(headerRow)
+    .find("th,td")
+    .map((_, el) => $(el).text().trim().toLowerCase())
+    .get();
+  const find = (re) => headers.findIndex((h) => re.test(h));
+  return {
+    song: find(/\b(song|single|title)\b/),
+    artist: find(/\b(artist|performer)/),
+    date: find(/reached number one|issue date|\bdate\b|^year$/),
+    count: headers.length,
+  };
+}
+
 async function fetchNumberOneByYearSection(title, cacheSlug, genreTag, sourceName) {
   const html = await fetchWikiPageHtml(title, cacheSlug);
   if (!html) return [];
   const $ = cheerio.load(html);
   $("sup.reference").remove();
   const rows = [];
-  let currentYear = null;
   $("table.wikitable").each((_, table) => {
-    $(table)
-      .find("tr")
-      .each((__, tr) => {
-        const cells = $(tr).find("th,td");
-        if (cells.length === 1) {
-          const y = yearFromText($(cells[0]).text());
-          if (y) currentYear = y;
-          return;
-        }
-        if (cells.length < 3 || cells.length > 5) return;
-        // [Issue date, Song, Artist(s), Weeks...] — Song/Artist are always
-        // the 2nd/3rd cell regardless of exact column count.
-        const songText = cleanText($(cells[1]).text());
-        const artistText = cleanText($(cells[2]).text());
-        if (!songText || !artistText || !currentYear) return;
-        rows.push({
-          artist: artistText,
-          title: stripTitleQuotes(songText),
-          year: currentYear,
-          region: "INTL",
-          genre: genreTag,
-          sourceRank: null, // these are #1 hits, not a ranked list — no rank signal
-          sources: [sourceName],
-        });
+    const trs = $(table).find("tr");
+    if (trs.length < 10) return; // legend/key tables, not a chart listing
+    const cols = findColumnIndexes($, trs[0]);
+    if (cols.song < 0 || cols.artist < 0) return; // e.g. a stats table — skip entirely
+    const needed = Math.max(cols.song, cols.artist);
+    let currentYear = null;
+    trs.slice(1).each((__, tr) => {
+      const cells = $(tr).find("th,td");
+      if (cells.length === 1) {
+        const y = yearFromText($(cells[0]).text());
+        if (y) currentYear = y;
+        return;
+      }
+      if (cells.length <= needed) return;
+      const songText = cleanText($(cells[cols.song]).text());
+      const artistText = cleanText($(cells[cols.artist]).text());
+      const rowYear =
+        (cols.date >= 0 && cells.length > cols.date ? yearFromText($(cells[cols.date]).text()) : null) || currentYear;
+      if (!songText || !artistText || !rowYear) return;
+      rows.push({
+        artist: artistText,
+        title: stripTitleQuotes(songText),
+        year: rowYear,
+        region: "INTL",
+        genre: genreTag,
+        sourceRank: NUMBER_ONE_RANK, // reached #1 on its chart
+        sources: [sourceName],
       });
+    });
   });
+  if (rows.length === 0) {
+    console.warn(`[01_charts_alt] ${sourceName}: "${title}" parsed to 0 rows — page layout may have changed.`);
+  }
   return rows;
 }
 
@@ -258,6 +308,16 @@ async function fetchDanceElectronicNumberOnes() {
   // The page has 2 wikitables; the data table is the sortable one.
   const table = $("table.wikitable.sortable").first();
   let currentArtist = null;
+  // This table is grouped BY ARTIST, so a collaboration is listed once under
+  // each collaborator — the same recording, twice, with no combined credit to
+  // link them. Within one chart's #1 list, the same title+year IS one song.
+  const seen = new Set();
+  const isDuplicate = (title, year) => {
+    const k = `${normalizeTitle(title)}|${year}`;
+    if (seen.has(k)) return true;
+    seen.add(k);
+    return false;
+  };
   table.find("tr").each((_, tr) => {
     const cells = $(tr).find("th,td");
     if (cells.length === 0) return;
@@ -266,14 +326,14 @@ async function fetchDanceElectronicNumberOnes() {
       currentArtist = cleanText($(cells[1]).text());
       const songText = stripTitleQuotes($(cells[2]).text());
       const year = yearFromText($(cells[3]).text());
-      if (currentArtist && songText && year) {
+      if (currentArtist && songText && year && !isDuplicate(songText, year)) {
         rows.push({
           artist: currentArtist,
           title: songText,
           year,
           region: "INTL",
           genre: "electronic",
-          sourceRank: null,
+          sourceRank: NUMBER_ONE_RANK,
           sources: ["billboard_dance_electronic_no1"],
         });
       }
@@ -283,14 +343,14 @@ async function fetchDanceElectronicNumberOnes() {
       // Continuation row for the same artist: [Song, Peak date, Weeks]
       const songText = stripTitleQuotes($(cells[0]).text());
       const year = yearFromText($(cells[1]).text());
-      if (songText && year) {
+      if (songText && year && !isDuplicate(songText, year)) {
         rows.push({
           artist: currentArtist,
           title: songText,
           year,
           region: "INTL",
           genre: "electronic",
-          sourceRank: null,
+          sourceRank: NUMBER_ONE_RANK,
           sources: ["billboard_dance_electronic_no1"],
         });
       }
@@ -483,7 +543,30 @@ async function main() {
   console.log(`[01_charts_alt] vh1_hard_rock: ${results.vh1_hard_rock.length} rows.`);
 
   for (const [name, rows] of Object.entries(results)) {
-    writeJSON(path.join(CHARTS_ALT, `${name}.json`), rows);
+    const outPath = path.join(CHARTS_ALT, `${name}.json`);
+    // Never let a failed/blocked run replace a previously good scrape with []
+    // — that would silently shrink the candidate pool on the next select.
+    if (rows.length === 0 && fs.existsSync(outPath)) {
+      console.warn(`[01_charts_alt] ${name}: 0 rows this run — keeping the existing ${outPath} instead of emptying it.`);
+      continue;
+    }
+    writeJSON(outPath, rows);
+  }
+
+  // Per-sub-source yield, so a source that silently stops parsing (page layout
+  // change, block) is visible instead of just shrinking the candidate pool.
+  const bySubSource = {};
+  for (const rows of Object.values(results)) {
+    for (const row of rows) {
+      for (const s of row.sources || []) bySubSource[s] = (bySubSource[s] || 0) + 1;
+    }
+  }
+  console.log("[01_charts_alt] rows per sub-source:", bySubSource);
+  const empty = Object.entries(results)
+    .filter(([, rows]) => rows.length === 0)
+    .map(([name]) => name);
+  if (empty.length) {
+    console.warn(`[01_charts_alt] WARNING — ${empty.length} source(s) produced 0 rows: ${empty.join(", ")}`);
   }
 
   const total = Object.values(results).reduce((n, rows) => n + rows.length, 0);

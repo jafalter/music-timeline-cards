@@ -21,7 +21,9 @@ import { fetchJSONCached, sleep } from "./http.mjs";
 import { normalizeArtist, normalizeTitle } from "./normalize.mjs";
 
 const RAW = path.join(DATA, "raw", "musicbrainz");
-const USER_AGENT = "jj-hitster-extension/0.2 ( personal DIY Hitster card pipeline, non-commercial )";
+// MusicBrainz's usage policy requires an application name/version plus a way
+// to make contact; a generic browser UA gets throttled or blocked.
+const USER_AGENT = "jj-hitster-extension/0.2 ( https://github.com/topics/hitster ; non-commercial personal deck build )";
 
 // MusicBrainz's usage policy asks for ~1 request/second; enforced with a
 // module-level queue so callers don't need to coordinate pacing themselves.
@@ -49,11 +51,19 @@ function artistMatches(requested, candidate) {
   return a === b || a.includes(b) || b.includes(a);
 }
 
+// Title matching must be EXACT after normalization. Containment matching
+// (either direction) combined with the earliest-year rule below reliably
+// produces years that are too early: a same-artist release group whose title
+// is a substring of the requested one ("The Wall" vs "Another Brick in the
+// Wall") matches and, being older, wins — silently printing a wrong year,
+// which is the exact bug this module exists to prevent.
 function titleMatches(requested, candidate) {
-  const a = normalizeTitle(requested);
-  const b = normalizeTitle(candidate);
-  return a === b || a.includes(b) || b.includes(a);
+  return normalizeTitle(requested) === normalizeTitle(candidate);
 }
+
+// A release-group dated before recorded popular-music charting for this deck
+// is far more likely a mis-match than a real original release.
+const MIN_PLAUSIBLE_YEAR = 1950;
 
 // Returns the original/first-release year, or null on no confident match.
 export async function musicbrainzOriginalYear(artist, title) {
@@ -79,7 +89,7 @@ export async function musicbrainzOriginalYear(artist, title) {
     const secondary = rg["secondary-types"] || [];
     if (secondary.some((t) => BAD_SECONDARY_TYPES.has(t))) continue;
     const y = rg["first-release-date"] ? Number(String(rg["first-release-date"]).slice(0, 4)) : null;
-    if (!Number.isFinite(y)) continue;
+    if (!Number.isFinite(y) || y < MIN_PLAUSIBLE_YEAR) continue;
     if (bestYear == null || y < bestYear) bestYear = y;
   }
   return bestYear;

@@ -371,3 +371,62 @@ supply-realistic 15/35 after the first real `charts:alt`/`select:alt` run, per
 the plan's own "revisit once real candidate-pool sizes are known" note — the
 surplus was redirected to 1980s (which has ample supply) rather than left to
 `quota.mjs`'s cross-decade borrow silently over-fill it.
+
+### 13.5 Bugs found reviewing the first Edition 2 build (all fixed)
+
+The first build "succeeded" — 301 cards, plausible decade spread, a compiled
+PDF — while being unprintable. Every one of these was invisible in the
+count/distribution summaries the pipeline logs, which is the lesson: **the
+summaries measured the wrong things.** Each fix below now has an assertion or
+a per-source count behind it.
+
+1. **Every QR code pointed at the wrong edition.** `05_render.mjs` derived the
+   QR output dir from the edition-namespaced `DATA` but still wrote a
+   hardcoded `data/qr/<id>.png` path into the Typst source. Because Edition 1's
+   `data/qr/` holds identically-named `<id>.png` files, typst resolved all 301
+   and compiled silently — a fully printable deck in which every card linked
+   to Edition 1's song of the same id. Now derived via `path.relative()` from
+   `QR_DIR`, plus `assertQrFilesPresent()` refuses to render if any referenced
+   PNG is missing from *this* edition's dir.
+   Related: card ids are reassigned on every full rebuild, and
+   `generateQrCodes()` skips ids that already exist — so `<DATA>/qr/` must be
+   deleted whenever the selection is rebuilt, or stale PNGs get reused.
+2. **Two of the four genre sources parsed to zero rows, silently.** The
+   "number ones" parser assumed the Mainstream Rock column layout
+   (`[Issue date, Song, Artist]` + a `colspan` year-header row). The
+   Alternative/Modern Rock and Rap decade pages use
+   `[Song, Artist, "Reached number one", Weeks]` with no year headers, so every
+   row was rejected and `[]` returned without a warning. Columns are now
+   located by header text; recovered 920 rows (547 Alternative + 373 pre-2009
+   Rap) with the Mainstream Rock count unchanged. Header-driven lookup also
+   skips per-page stats tables that were previously parsed into garbage rows.
+3. **Duplicate cards** — 12 of 301 (289 distinct songs), from two independent
+   causes: seed-artist picks drew from the same pool as quota sampling and
+   preferred the best-ranked entry (i.e. the one already taken), and
+   `borrowFill` deduped only within one call while callers pass the same
+   pooled leftovers array once per short decade, letting two decades borrow the
+   same candidate. Both fixed; `assertDistinct()` now hard-fails the stage.
+   (Edition 1 is unaffected — verified 502/502 distinct; its pools were deep
+   enough that the borrow path rarely fired.)
+4. **Zero electronic cards** in an edition that names electronic as a target
+   genre. `quota.mjs` implements a genre *cap*, never a floor, and every
+   "number ones" row was emitted with `sourceRank: null` → sorted last (9999)
+   behind every ranked row. Since the Dance/Electronic chart was the only
+   electronic source, it never won a slot. Those rows now carry
+   `sourceRank: 1` — they did reach #1 — which is both more honest and enough
+   to fix the imbalance (electronic 0 → 22, and the stray `pop` card is gone).
+5. **MusicBrainz matching was too loose.** `titleMatches` accepted containment
+   in both directions and the resolver then took the *earliest* year across all
+   accepted release-groups — biasing systematically toward too-early years, the
+   very bug this module exists to prevent. Of 143 resolved lookups, 74 had
+   multiple candidates, 45 spanned ≥10 years (worst: 54), and one resolved to
+   the 1930s. Now requires exact normalized title equality plus a 1950 floor.
+   This trades coverage for correctness (105/160 resolved, down from 131/170) —
+   the right trade when the year is printed on the card.
+6. **Wikipedia misses were never cached.** MediaWiki answers a nonexistent page
+   with HTTP 200 + `{"error":{"code":"missingtitle"}}`, which the JSON-error
+   retry path treated as transient: cache evicted, 3 live requests plus ~4.5s
+   of backoff, on *every* run, for every speculative title. This was a real
+   contributor to the "rate limiting" that made early runs need 4-5 passes to
+   backfill. `fetchJSONCached` now takes `isPermanentJsonError` so permanent
+   errors stay cached, and evicts the cache on a `JSON.parse` failure too.

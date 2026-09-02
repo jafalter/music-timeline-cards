@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { loadConfig, DATA, ensureDir, writeJSON, readJSON } from "./lib/paths.mjs";
-import { songKey, normalizeArtist } from "./lib/normalize.mjs";
+import { songKey, normalizeArtist, normalizeTitle } from "./lib/normalize.mjs";
 import { buildExclusionIndex, isExcluded } from "./lib/match.mjs";
 import { decadeKeyOf, selectForDecade, borrowFill } from "./lib/quota.mjs";
 import { deezerSearchArtist, deezerArtistTopTracks, deezerAlbumInfo, mapGenre } from "./lib/deezer.mjs";
@@ -54,7 +54,51 @@ function dedupeRows(allRows) {
     if (existing.genre === "unknown" && row.genre && row.genre !== "unknown") existing.genre = row.genre;
     if (row.year != null && (existing.year == null || row.year < existing.year)) existing.year = row.year;
   }
-  return [...map.values()].map((e) => ({ ...e, sources: [...e.sources] }));
+  // Second pass: the same recording often appears under different artist
+  // credits ("Jimi Hendrix" vs "The Jimi Hendrix Experience"), which songKey
+  // can't collapse because the artist strings genuinely differ — and it ends
+  // up as two cards playing the identical track. Merge entries that share a
+  // normalized title AND year when one artist name contains the other.
+  // Merging is TRANSITIVE within a title+year bucket: a duet reaches different
+  // sources credited as "Elton John", "Britney Spears" and "Elton John
+  // featuring Britney Spears". The first two aren't related to each other, but
+  // both are contained in the third — so once the combined credit shows up it
+  // links them into one song. Without this the deck ships two cards that play
+  // the identical recording.
+  const artistRelated = (x, y) => {
+    const a = normalizeArtist(x);
+    const b = normalizeArtist(y);
+    return !!a && !!b && (a === b || a.includes(b) || b.includes(a));
+  };
+  const mergeInto = (target, e) => {
+    target.sources = new Set([...target.sources, ...e.sources]);
+    if (e.bestRank < target.bestRank) target.bestRank = e.bestRank;
+    if (target.genre === "unknown" && e.genre !== "unknown") target.genre = e.genre;
+  };
+
+  const byTitleYear = new Map();
+  const merged = [];
+  const folded = new Set();
+  for (const e of map.values()) {
+    const tk = `${normalizeTitle(e.title)}|${e.year ?? "?"}`;
+    const bucket = byTitleYear.get(tk) || [];
+    const related = e.year != null ? bucket.filter((o) => artistRelated(o.artist, e.artist)) : [];
+    if (related.length) {
+      const target = related[0];
+      mergeInto(target, e);
+      // e can bridge previously-unrelated entries in this bucket — fold them in too.
+      for (const other of related.slice(1)) {
+        mergeInto(target, other);
+        folded.add(other);
+        bucket.splice(bucket.indexOf(other), 1);
+      }
+      continue;
+    }
+    bucket.push(e);
+    byTitleYear.set(tk, bucket);
+    merged.push(e);
+  }
+  return merged.filter((e) => !folded.has(e)).map((e) => ({ ...e, sources: [...e.sources] }));
 }
 
 // RS500/RS-hiphop/VH1 rows carry no year (those "greatest songs" lists don't
@@ -145,11 +189,15 @@ function artistMatches(bandName, trackArtistName) {
   return a === b || a.includes(b) || b.includes(a);
 }
 
-async function pickSeedTrack(artistName, candidatesByArtist, exclusionIndex) {
+async function pickSeedTrack(artistName, candidatesByArtist, exclusionIndex, takenKeys) {
   const key = normalizeArtist(artistName);
   const fromPool = [...(candidatesByArtist.get(key) || [])].sort((a, b) => a.bestRank - b.bestRank);
   for (const c of fromPool) {
     if (c.year == null) continue; // MusicBrainz had no confident match — skip, don't guess
+    // Seed picks draw from the SAME pool quota sampling used, and prefer the
+    // best-ranked entry — i.e. exactly the one already most likely picked.
+    // Without this the deck ships duplicate cards.
+    if (takenKeys.has(songKey(c.artist, c.title))) continue;
     if (isExcluded(c, exclusionIndex)) continue;
     return {
       artist: c.artist,
@@ -169,19 +217,26 @@ async function pickSeedTrack(artistName, candidatesByArtist, exclusionIndex) {
   const artist = await deezerSearchArtist(artistName);
   if (!artist) return null;
   const tracks = await deezerArtistTopTracks(artist.id, 10);
+  const allowedGenres = new Set([...quotas.genres.targets, "unknown"]);
   for (const t of tracks) {
     if (!artistMatches(artistName, t.artist?.name)) continue;
     const candidateArtist = t.artist?.name || artistName;
     const candidate = { artist: candidateArtist, title: t.title, year: null };
+    if (takenKeys.has(songKey(candidateArtist, t.title))) continue;
     if (isExcluded(candidate, exclusionIndex)) continue;
     const year = await musicbrainzOriginalYear(candidateArtist, t.title);
     if (year == null) continue;
+    // Hold the fallback to the same era/genre bounds pool candidates get —
+    // otherwise this path can smuggle in a genre the edition excludes.
+    if (year < MIN_YEAR || year > MAX_YEAR) continue;
     const { genres } = await deezerAlbumInfo(t.album?.id);
+    const genre = mapGenre(genres);
+    if (!allowedGenres.has(genre)) continue;
     return {
       artist: candidateArtist,
       title: t.title,
       year,
-      genre: mapGenre(genres),
+      genre,
       region: "INTL",
       bestRank: null,
       sources: ["deezer-artist-top"],
@@ -201,18 +256,39 @@ function buildCandidatesByArtist(pool) {
   return map;
 }
 
-async function injectSeeds(candidatesByArtist, exclusionIndex, artists = altArtists.artists) {
+async function injectSeeds(candidatesByArtist, exclusionIndex, takenKeys, artists = altArtists.artists) {
   const picks = [];
   let resolved = 0;
   for (const artistName of artists) {
-    const pick = await pickSeedTrack(artistName, candidatesByArtist, exclusionIndex);
+    const pick = await pickSeedTrack(artistName, candidatesByArtist, exclusionIndex, takenKeys);
     if (pick) {
       picks.push(pick);
+      takenKeys.add(songKey(pick.artist, pick.title)); // also stops two seeds colliding
       resolved++;
     }
   }
   console.log(`[03_select_alt] seed picks resolved: ${resolved}/${artists.length}.`);
   return picks;
+}
+
+// The deck must never contain the same song twice. Duplicates have shipped
+// from two directions (a seed pick re-taking a general pick, and quota.mjs's
+// cross-decade borrow re-taking one candidate for two decades), and both are
+// invisible in the decade/genre summaries — so this is a hard failure, not a
+// warning. Counts only, never titles.
+function assertDistinct(cards) {
+  const counts = new Map();
+  for (const c of cards) {
+    const k = songKey(c.artist, c.title);
+    counts.set(k, (counts.get(k) || 0) + 1);
+  }
+  const dupeGroups = [...counts.values()].filter((n) => n > 1).length;
+  if (dupeGroups > 0) {
+    throw new Error(
+      `${dupeGroups} song(s) selected more than once (${cards.length} cards, ${counts.size} distinct) — ` +
+        `refusing to write a selection containing duplicate cards.`,
+    );
+  }
 }
 
 // If data/<edition>/selection.json already exists, a plain re-run must not
@@ -235,7 +311,8 @@ async function appendMissingSeeds(exclusionIndex) {
   await resolveMissingYears(deduped);
   const candidatesByArtist = buildCandidatesByArtist(deduped);
 
-  const newPicks = await injectSeeds(candidatesByArtist, exclusionIndex, missingArtists);
+  const takenKeys = new Set(existing.map((e) => songKey(e.artist, e.title)));
+  const newPicks = await injectSeeds(candidatesByArtist, exclusionIndex, takenKeys, missingArtists);
   let nextId = existing.reduce((max, e) => Math.max(max, e.id), 0) + 1;
   const appended = newPicks.map((c) => ({
     id: nextId++,
@@ -248,6 +325,7 @@ async function appendMissingSeeds(exclusionIndex) {
     isSeedPick: true,
   }));
 
+  assertDistinct([...existing, ...appended]);
   writeJSON(selectionPath, [...existing, ...appended]);
   console.log(
     `[03_select_alt] appended ${appended.length}/${missingArtists.length} new seed pick(s) to the existing ` +
@@ -280,7 +358,8 @@ async function main() {
   const general = runQuotaSampling(filtered);
   console.log(`[03_select_alt] quota-sampled ${general.length}/${quotas.generalTarget} general picks.`);
 
-  const seedPicks = await injectSeeds(candidatesByArtist, exclusionIndex);
+  const takenKeys = new Set(general.map((c) => songKey(c.artist, c.title)));
+  const seedPicks = await injectSeeds(candidatesByArtist, exclusionIndex, takenKeys);
 
   const combined = [
     ...general.map((c) => ({ ...c, isSeedPick: false })),
@@ -295,6 +374,8 @@ async function main() {
     source: c.sources,
     isSeedPick: !!c.isSeedPick,
   }));
+
+  assertDistinct(combined);
 
   ensureDir(DATA);
   writeJSON(path.join(DATA, "selection.json"), combined);
