@@ -339,3 +339,352 @@ Confirm:
 4. Decade-target numbers and the "no AT/DE quota" default in `quotas-alt.json`
    (§4) are proposals — fine to adjust once real candidate-pool sizes per
    decade are known from the first `charts:alt` run.
+
+---
+
+# Amendment A — Era rebalance (2026-09-03)
+
+**Status:** implemented 2026-09-03 (branch `patch-amendment-a`). Outcomes
+recorded in A.8 below; all nine A.7 checks pass.
+**Scope:** incremental top-up of the *existing* Edition 2 deck. **Not a rebuild.**
+`data/edition-02/selection.json` and `editions/edition-02.enc` already hold a
+finished, resolved, verified 300-card deck; this amendment adds and removes a
+small number of cards in place and leaves every other card — including its `id`,
+and therefore its already-generated QR PNG — untouched.
+
+> **⚠️ Spoiler rule still applies, unchanged.** No concrete song selections,
+> artist/title *pairings*, or "answer" data in commits, docs, or visible
+> reasoning/logs. Artist **names** alone are fine. Everything selected lives only
+> in generated, git-ignored `data/` files.
+
+## A.0 Motivation (measured, not estimated)
+
+The shipped deck's decade curve is badly skewed toward the 1980s and starved
+before 1980:
+
+```
+       1960s  1970s  1980s  1990s  2000s  2010s  2020s     total
+built      9     24     77     58     49     52     31       300
+target    15     35     55      -      -      -      -
+```
+
+Three findings from tracing this (2026-09-03):
+
+1. **Every existing source is structurally post-1980.** The Billboard genre
+   "number-one" lists begin when each chart launched (~1981); Triple J's per-year
+   Hottest 100 begins 1993. Only RS500, RS-hiphop, VH1 hard rock and the two
+   Triple J all-time polls reach further back at all.
+
+2. **The two most 60s/70s-weighted existing sources carry no year and no rank.**
+   Every row in `charts-alt/rolling_stone_500.json` and
+   `charts-alt/rolling_stone_hiphop100.json` has `year: undefined` and
+   `sourceRank: undefined` — rollingstone.com's `.pmc-fallback-list-item` markup
+   is just an `h2` holding `Artist, 'Title'`, with no year anywhere in it. Their
+   years therefore depend *entirely* on MusicBrainz, which resolves ~62% after the
+   strict-exact-title fix; the rest are silently dropped for having a null year.
+   That is why 50 rows became 11 cards and 50 rows became 3.
+
+3. **The 1980s bulge is `borrowFill` output, not oversampling.** With the pre-1980
+   buckets unable to fill, `runQuotaSampling` borrowed ~22 leftover 1980s
+   candidates to plug other decades' shortfalls. Those cards still *are* 1980s
+   songs, so they land in the 1980s bucket of any histogram of the finished deck.
+
+   Note a real doc/code mismatch found while confirming this: `quota.mjs`'s
+   `borrowFill` is documented as an *"adjacent-decade borrow"*, but
+   `runQuotaSampling` builds `allLeftovers` by flat-mapping **every** decade and
+   passes that single global pool. Borrowing is global, not adjacent. Fixing the
+   comment (or the behaviour) is in scope for A.4.
+
+Dead ends confirmed, so nobody re-tries them: the full RS500 is unreachable
+(`?page=2` 301-redirects back to page 1, `/2/` is 404, both Fandom mirrors 403,
+Wikipedia's own RS500 article has only 60 rows); acclaimedmusic.net 403s on every
+path tried.
+
+## A.1 Confirmed direction (decided with the user — do not re-litigate)
+
+- **The genre mix is correct as shipped** (rock 135 / hip-hop 74 / electronic 22 /
+  unknown 69). Do not try to "improve" it.
+- **No pop source.** A Billboard Year-End Hot 100 backbone was considered for its
+  perfectly even per-year coverage and **rejected** on these grounds.
+- **`alt-artists.json` is advisory.** A seed artist that cannot be filled with a
+  *good* pick must simply be skipped. It is not a requirement that all 21 appear.
+- **Only the year distribution changes.** Sources, genre policy, per-artist cap,
+  and card design all stay as they are.
+
+## A.2 New source — Grammy Hall of Fame (`01_charts_alt.mjs`)
+
+Wikipedia carries the Grammy Hall of Fame in four alphabetical list articles:
+
+```
+List of Grammy Hall of Fame Award recipients (A–D)   279 rows
+List of Grammy Hall of Fame Award recipients (E–I)   250 rows
+List of Grammy Hall of Fame Award recipients (J–P)   285 rows
+List of Grammy Hall of Fame Award recipients (Q–Z)   364 rows
+```
+
+All four are `table.wikitable` with a stable, identical column layout (verified
+2026-09-03 — note the inconsistent capitalisation of the last header across
+articles, so match headers case-insensitively):
+
+```
+Title | Artist | Record label | Year of release | Genre | Format | Year inducted
+```
+
+Why this source and not another:
+
+- **`Year of release` is native.** No MusicBrainz guessing — which is precisely
+  where the existing 60s/70s supply was evaporating (A.0 finding 2).
+- **`Genre` is a real column**, so staying off pop is a filter on actual metadata
+  rather than an inference.
+- **`Format` distinguishes Single from Album** (737 of 1,174 parsed rows are
+  singles); albums must be dropped.
+- **It is structurally back-catalogue.** Hall of Fame eligibility requires a
+  recording to be at least 25 years old — the exact inverse of every current
+  source.
+
+### Measured supply
+
+Parsed 1,174 rows; 737 `Format = Single`. Genre-filtered singles by decade:
+
+```
+1950s: 67    1960s: 116    1970s: 60    1980s: 5
+```
+
+Restricted to 1960–1979 and run against the existing 1,120-entry
+`exclusions.json` (Edition 1 + the owned physical decks), on exact `songKey`
+match:
+
+```
+1960–1979 genre-filtered singles     176
+  collide with exclusions             43   (24%)
+  SURVIVING                          133   →  1960s: 89   1970s: 44
+```
+
+Split by genre family, 1960–1979, post-exclusion:
+
+```
+rock family      58    (1960s 36, 1970s 22)
+soul/R&B/funk    81    (1960s 54, 1970s 27)
+blues             5    (1960s  5)
+```
+
+### Implementation notes
+
+- New `fetchGrammyHallOfFame()`, writing
+  `data/<edition>/charts-alt/grammy_hall_of_fame.json` in the same row shape as
+  every other source (`artist, title, year, region, genre, sourceRank, sources`).
+- Region is `INTL`, as for all Edition 2 sources.
+- **Genre labels are extremely granular** — 51 distinct labels appear in the
+  1960–79 slice alone (`psychedelic soul`, `blue-eyed soul`, `swamp pop`,
+  `chicago soul`, `british beat`, `car song`, and so on). Match by **substring
+  family**, never exact string equality.
+- Proposed mapping into this pipeline's taxonomy:
+  - `/rock|psychedel|garage|surf|metal|punk|new wave/` maps to `"rock"`
+  - `/soul|r&b|funk|motown|disco|blues/` maps to `"unknown"` (eligible and
+    uncapped — `selectForDecade` only applies its genre cap to non-`unknown`
+    genres)
+  - everything else (`pop`, `traditional pop`, `country`, `jazz`, `gospel`,
+    `folk`, `classical`, `soundtrack`, `musical theatre`, `easy listening`,
+    `spoken`, `comedy`, …) is **excluded at the scraper**, so the no-pop-source
+    rule is enforced at acquisition rather than relied on downstream.
+  - Beware ordering: `folk rock`, `country rock`, `pop rock`, `funk rock` must
+    hit the rock family before the exclusion list rejects them on `folk` /
+    `country` / `pop`. Test these specific labels.
+- **`sourceRank` must be a real number, not null.** `dedupeRows` maps a missing
+  rank to `9999`, which sorts a whole source to the very back of every decade
+  bucket — the same defect that produced zero electronic cards in the first
+  build. Use **`Year inducted` (ascending)** as the rank: the earliest inductions
+  are the most canonical recordings, which is exactly the ordering wanted.
+- Title cells are quoted; reuse the existing `stripTitleQuotes` (it already
+  handles both straight and curly, double and single).
+- Follow the established per-sub-source logging: yield counts, a warning at zero
+  rows, and never overwrite a good previous scrape with an empty array.
+
+## A.3 Selector — top-up mode (`03_select_alt.mjs`)
+
+`03_select_alt.mjs` already refuses to reshuffle an existing selection: `main()`
+branches to `appendMissingSeeds()` whenever `selection.json` exists. But that path
+only appends **missing seed artists** — it cannot add general quota picks and
+cannot remove anything. It needs a sibling.
+
+Add `topUpSelection(exclusionIndex)`, taking the same branch, which:
+
+1. Loads the existing selection and builds `takenKeys` from it (`songKey` of every
+   existing card), exactly as `appendMissingSeeds` does.
+2. Loads, dedupes and year-resolves the candidate pool as usual, then filters with
+   `filterCandidates` **plus** `!takenKeys.has(...)`.
+3. **Removes**, per A.4's deltas: the worst-ranked **non-seed** cards in each
+   over-target decade, plus any card flagged by A.5's version guard.
+4. **Adds** from the filtered pool per decade deficit, honouring
+   `maxSongsPerArtist` against artist counts recomputed over the *kept* cards.
+5. Assigns new `id`s continuing from `max(existing id) + 1` — **never renumbers a
+   kept card.** Card `id` is the QR PNG filename; renumbering would silently
+   repoint every QR code, which is the exact defect caught in the last review.
+6. Runs the existing `assertDistinct` over the final set.
+7. Writes `selection.json` and logs the before/after decade histogram — counts
+   only, never titles.
+
+Guard rails to add alongside it:
+
+- **`assertIdStability(before, after)`** — every `id` present in both must carry an
+  identical `artist`, `title`, `year` and `videoId`. Throw otherwise. This is the
+  single most important assertion in the amendment: it is what makes "incremental"
+  actually true rather than merely intended.
+- Removals must never drop a card whose `isSeedPick` is true, except the one
+  explicitly retired under A.5.
+
+## A.4 Quota rebalance (`config/quotas-alt.json`)
+
+Target curve, chosen to stay at exactly 300 cards so the print layout and sheet
+count are unchanged:
+
+```
+        1960s  1970s  1980s  1990s  2000s  2010s  2020s   total
+built       9     24     77     58     49     52     31     300
+target     18     37     56     58     49     52     30     300
+delta      +9    +13    −21      0      0      0     −1       0
+```
+
+22 added, 22 removed. Supply check against A.2's post-exclusion figures: the
+1960s needs 9 against 36 rock-family candidates (4× headroom); the 1970s needs 13
+against 22 (1.7× headroom).
+
+**The 1970s is the tight one.** If the rock-family allowlist cannot fill it — the
+0.9-threshold fuzzy exclusion matcher will cut somewhat more than the 24%
+exact-key estimate — widen that decade to include the soul/R&B/funk family, which
+adds 27 more 1970s candidates. Prefer widening the *genre* allowlist over lowering
+the 1970s target, and record which was done.
+
+Also in scope here:
+
+- Reconcile the `borrowFill` "adjacent-decade" comment with its actual global
+  behaviour (A.0 finding 3) — either implement adjacency or correct the comment.
+  With real 60s/70s supply the borrow demand should mostly disappear on its own,
+  so correcting the comment is the cheaper honest fix.
+- Consider a per-decade borrow cap so no single decade can again absorb ~22
+  borrowed cards without that showing up anywhere in the logs.
+
+## A.5 Seed-pick version guard (`pickSeedTrack`)
+
+The shipped deck contains one **Eiffel 65** card whose chart year is 2020 — a
+remix that genuinely placed in the Triple J Hottest 100 of 2020 (verified against
+the cached raw HTML; the scrape is correct). It is a bad *card* regardless: the
+printed answer is 2020 while every player will place the song in the late 1990s.
+
+Two mechanisms combined to produce it, and neither is a scraping bug:
+
+1. Eiffel 65 is a seed artist, so the selector was obliged to find them a track.
+2. That single remix row is the **only** Eiffel 65 entry across all six sources —
+   none of them cover late-1990s Euro-dance — so `pickSeedTrack` had exactly one
+   candidate and took it.
+
+The pipeline has no concept of **chart year ≠ song year**. Same class of defect as
+the Edition 1 remaster-year bug, entering from the chart side instead of the
+resolve side. Add to `pickSeedTrack`, and to the general candidate filter:
+
+- Reject a candidate whose title carries a version marker
+  (`/\b(remix|live|edit|version|rework|re-?master(ed)?|cover|mix)\b/i`, including
+  inside a trailing parenthetical or after a dash) **when** its row year is more
+  than ~5 years later than `musicbrainzOriginalYear()` for the de-versioned base
+  title. Songs whose chart year genuinely matches their release stay eligible.
+- Deezer's `/search/track` exposes a `title_version` field that isolates the
+  version suffix from the base title — cheaper and more reliable than parsing the
+  suffix out of the title string, and Deezer is already wired in.
+- On rejection, fall through to the existing Deezer "artist top tracks" fallback,
+  which may well find the artist's actual signature track. If that is excluded
+  too, **return `null` and move on** — per A.1, seeds are advisory. Log the count
+  of unfilled seeds; do not fail the build.
+
+## A.6 Run sequence
+
+```
+npm run charts:alt      # adds grammy_hall_of_fame.json; all other sources are
+                        # disk-cached and untouched
+npm run exclusions      # see the warning below
+npm run select:alt      # takes the new top-up branch (selection.json exists)
+npm run resolve         # idempotent: skips verified:true rows, resolves only new
+npm run render          # skips existing QR PNGs, generates only new ids,
+                        # re-renders the full cards-edition-02.pdf
+npm run seal            # overwrites editions/edition-02.enc
+```
+
+> **⚠️ `npm run exclusions` now reads `editions/edition-02.enc`.**
+> `02_exclusions.mjs` ingests *every* `editions/*.enc`, and Edition 2 is now
+> sealed and committed. This is correct and necessary here — it stops the top-up
+> re-picking a song already in the deck — but it means **deleting
+> `selection.json` and re-running from scratch would now exclude the entire deck
+> from itself.** Do not do that. If a genuine full rebuild is ever wanted, move
+> `editions/edition-02.enc` aside first.
+
+Removing 22 cards orphans their QR PNGs in `data/edition-02/qr/`. Harmless —
+`assertQrFilesPresent` checks for presence, not for orphans — but they can be
+deleted for tidiness.
+
+Note also that the 22 removed songs drop out of `edition-02.enc` on reseal and so
+become available to future editions again. That is intended.
+
+## A.7 Verification (all counts only — never print titles)
+
+1. `selection.json` has exactly 300 cards, 300 distinct `songKey`s
+   (`assertDistinct`), and 300 distinct `videoId`s.
+2. `assertIdStability` passes: all 278 retained cards keep identical
+   `id` / `artist` / `title` / `year` / `videoId`.
+3. Decade histogram matches A.4's target curve within ±2 per decade.
+4. Genre mix still reads roughly rock-dominant with hip-hop second and electronic
+   third — the shipped shape the user explicitly approved. Report it; investigate
+   only if it has moved materially.
+5. Every card has a QR PNG (`assertQrFilesPresent`), and every card is
+   `verified: true` or explicitly reported as unverified.
+6. No card carries a version-marker title whose year fails the A.5 guard.
+7. `grammy_hall_of_fame.json` scraped more than 0 rows from **all four** articles
+   — a silent zero from one letter range would cost ~25% of the new supply and is
+   invisible in the totals.
+8. **Edition 1 is byte-for-byte untouched**: `cards.pdf`, `cards.typ`,
+   `data/selection.json`, `editions/edition-01.enc`.
+9. `npm run guard` passes (no spoilers staged).
+
+## A.8 Open items — resolved 2026-09-03
+
+1. **No genre widening was needed.** The 1970s filled all 13 slots from a
+   post-exclusion pool of 44 candidates in that decade (the amendment estimated
+   22 from the rock family alone). The allowlist as specified in A.2 already
+   routes the soul/R&B/funk/blues family to `"unknown"`, which is eligible and
+   uncapped, so both families were in play from the start without any change to
+   the 1970s target. Additions split rock 8 / soul-family 5.
+2. **The 1960s did not skew away from rock**, so the allowlist was left alone.
+   Its 9 additions split rock 5 / soul-family 4, and the deck's rock share rose
+   from 135 to 148 cards while `unknown` fell from 69 to 57 — the mix moved
+   *toward* the approved shape, not away from it.
+3. `rolling_stone_500` / `rolling_stone_hiphop100` remain year-less and
+   rank-less (A.0 finding 2) — still out of scope, unchanged. They contributed
+   nothing to this top-up: all 22 additions came from the Grammy source.
+4. The 1-sheet print-registration test still has not been run on
+   `cards-edition-02.pdf`, and **must be redone** now that it has been
+   re-rendered. Still open.
+
+## A.9 Deviations from the amendment as written (2026-09-03)
+
+Two things the amendment did not anticipate, both found by running it:
+
+1. **A.5's guard needed a looser MusicBrainz lookup to fire at all.** As
+   specified — de-version the title, ask `musicbrainzOriginalYear()` for the base
+   — the guard flagged *nothing*, including the Eiffel 65 card it exists to
+   retire. Cause: that chart row's title is already shortened, so its de-versioned
+   base is a title MusicBrainz holds nowhere verbatim, `titleMatches`' exact
+   normalized equality (RESEARCH.md §13.5) returns no match, and "no confident
+   match" means "keep". Added `musicbrainzEarliestYearByTitlePrefix()` as a
+   guard-only fallback accepting a whole-word title *prefix* — narrow enough to
+   still reject the containment match that caused the too-early-year bug, and
+   never usable for a printed year. With it the guard rejects the intended card
+   (row year vs. original: +22 years) and correctly keeps two genuine recent
+   remixes whose chart year really is their release year.
+2. **The retired seed artist could not be re-filled, and was skipped.** Per A.1
+   seeds are advisory: their only pool row is the rejected remix, and every
+   Deezer artist-top-tracks fallback candidate failed the exclusion or year
+   check. The deck ships 19 seed picks instead of 20; logged, not fatal.
+
+Also worth noting for future runs: `quotas-alt.json`'s `decades` are now
+**whole-deck** targets (they sum to 300, seed picks included), which is what
+`topUpSelection()` reconciles against. The from-scratch `runQuotaSampling()` path
+still reads them as general-pick targets and adds seeds on top — see the
+`_decadesNote` in that file. That path is retired for this edition anyway (A.6).

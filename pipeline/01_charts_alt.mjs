@@ -16,6 +16,11 @@
 //    as static HTML (a "fallback" render of one gallery page; the rest is
 //    JS-paginated with no discoverable public API) — degrades to a partial
 //    scrape rather than 0 rows, still useful "well-known enough" signal.
+//  - Grammy Hall of Fame (Wikipedia, four alphabetical list articles) — the
+//    only back-catalogue source here: induction requires a recording to be 25+
+//    years old, and the tables carry a native "Year of release" column, so it
+//    supplies the pre-1980 depth every other source structurally lacks
+//    (PLAN-edition-02.md A.2).
 //  - VH1's 100 Greatest Hard Rock Songs — full list, via a Fandom mirror
 //    (list.fandom.com) since the original VH1 special has no canonical page.
 //
@@ -421,6 +426,179 @@ async function fetchBillboardGenreNumberOnes() {
 }
 
 // ---------------------------------------------------------------------------
+// Grammy Hall of Fame — four alphabetical Wikipedia list articles.
+// See PLAN-edition-02.md A.2.
+//
+// Every other source here is structurally post-1980 (the Billboard genre
+// "number ones" lists begin when each chart launched, ~1981; Triple J's
+// per-year countdown begins 1993), which is why Edition 2's first build came
+// out with 9 cards in the 1960s and 24 in the 1970s. Hall of Fame eligibility
+// requires a recording to be at least 25 years old, so this source is the
+// exact inverse — and, unlike the year-less Rolling Stone galleries, it prints
+// a native "Year of release" column, so its rows need no MusicBrainz guessing.
+//
+// Confirmed layout (2026-09-03), identical across all four articles: one
+// table.wikitable with columns
+//   Title | Artist | Record label | Year of release | Genre | Format | Year inducted
+// — note the A–D article capitalises the last header "Year Inducted" while the
+// other three use "Year inducted", so headers are matched case-insensitively
+// (findGrammyColumns lowercases them before matching).
+// ---------------------------------------------------------------------------
+const GRAMMY_HOF_PAGES = [
+  ["List of Grammy Hall of Fame Award recipients (A–D)", "grammy-hof-a-d"],
+  ["List of Grammy Hall of Fame Award recipients (E–I)", "grammy-hof-e-i"],
+  ["List of Grammy Hall of Fame Award recipients (J–P)", "grammy-hof-j-p"],
+  ["List of Grammy Hall of Fame Award recipients (Q–Z)", "grammy-hof-q-z"],
+];
+
+// The Genre column is extremely granular — 74 distinct labels across the
+// singles alone ("psychedelic soul", "blue-eyed soul", "swamp pop", "chicago
+// soul", "british beat", "car song", ...) — so families are matched by
+// SUBSTRING, never by exact string equality.
+//
+// ORDER MATTERS, and is load-bearing: "folk rock", "country rock", "pop rock",
+// "funk rock" and "rap rock" must reach the rock family before the exclusion
+// default rejects them on "folk"/"country"/"pop". Anything matching no family
+// is dropped HERE, at acquisition, so this edition's no-pop-source rule is
+// enforced by the scraper rather than relied upon downstream.
+const GRAMMY_GENRE_FAMILIES = [
+  [/rock|psychedel|garage|surf|metal|punk|new wave|grunge/, "rock"],
+  // hiphop/electronic are declared target genres of this edition; dropping
+  // them at the scraper would repeat the "zero electronic cards" defect from
+  // the first build. Both are vanishingly rare in a back-catalogue source, but
+  // silently excluding a target genre is the wrong default either way.
+  [/hip[\s-]?hop|\brap\b/, "hiphop"],
+  [/electro|synth|techno|\btrance\b/, "electronic"],
+  // Soul/R&B/funk/blues map to "unknown" — eligible and, unlike a named
+  // genre, exempt from selectForDecade's per-genre cap.
+  [/soul|r&b|rhythm and blues|funk|motown|disco|blues/, "unknown"],
+];
+
+// Returns our coarse genre tag, or null when the label belongs to no family
+// (pop, country, jazz, gospel, folk, classical, soundtrack, musical theatre,
+// easy listening, spoken, comedy, ...) and the row must be dropped.
+function mapGrammyGenre(label) {
+  const l = String(label || "").toLowerCase();
+  if (!l) return null;
+  for (const [re, tag] of GRAMMY_GENRE_FAMILIES) {
+    if (re.test(l)) return tag;
+  }
+  return null;
+}
+
+function findGrammyColumns($, headerRow) {
+  const headers = $(headerRow)
+    .find("th,td")
+    .map((_, el) => $(el).text().trim().toLowerCase())
+    .get();
+  const find = (re) => headers.findIndex((h) => re.test(h));
+  return {
+    title: find(/^title$/),
+    artist: find(/^artist/),
+    year: find(/year of release/),
+    genre: find(/^genre/),
+    format: find(/^format/),
+    inducted: find(/year inducted/),
+  };
+}
+
+// Only "Single" counts. 437 of the 1,174 rows are Albums (plus a handful of
+// "Track" / "Double album" / "Track from <album>" values) — an album is not a card.
+const GRAMMY_SINGLE_FORMAT = "single";
+// Matches 03_select_alt.mjs's MIN_YEAR. Older rows are real (the oldest entries
+// reach the 1860s) but no decade bucket exists for them, and letting them
+// through would let dedupeRows pull a merged candidate's year below the
+// selector's floor and silently drop that candidate.
+const GRAMMY_MIN_YEAR = 1950;
+
+async function fetchGrammyHallOfFame() {
+  const rows = [];
+  const perArticle = {};
+  let droppedGenre = 0;
+  let droppedFormat = 0;
+  for (const [pageTitle, slug] of GRAMMY_HOF_PAGES) {
+    const html = await fetchWikiPageHtml(pageTitle, slug);
+    if (!html) {
+      perArticle[slug] = 0;
+      console.warn(`[01_charts_alt] grammy_hall_of_fame: "${pageTitle}" unavailable — 0 rows.`);
+      continue;
+    }
+    const $ = cheerio.load(html);
+    $("sup.reference").remove();
+    const trs = $("table.wikitable").first().find("tr");
+    const cols = findGrammyColumns($, trs[0]);
+    if (cols.title < 0 || cols.artist < 0 || cols.year < 0 || cols.genre < 0 || cols.format < 0) {
+      perArticle[slug] = 0;
+      console.warn(
+        `[01_charts_alt] grammy_hall_of_fame: "${pageTitle}" header lookup failed ` +
+          `(${JSON.stringify(cols)}) — page layout may have changed, 0 rows.`,
+      );
+      continue;
+    }
+    const needed = Math.max(cols.title, cols.artist, cols.year, cols.genre, cols.format);
+    let kept = 0;
+    trs.slice(1).each((_, tr) => {
+      const tds = $(tr).find("td");
+      if (tds.length <= needed) return; // header/section row
+      const cell = (i) => (i >= 0 && i < tds.length ? cleanText($(tds[i]).text()) : "");
+      if (cell(cols.format).toLowerCase() !== GRAMMY_SINGLE_FORMAT) {
+        droppedFormat++;
+        return;
+      }
+      const genre = mapGrammyGenre(cell(cols.genre));
+      if (!genre) {
+        droppedGenre++;
+        return;
+      }
+      const year = yearFromText(cell(cols.year));
+      if (!year || year < GRAMMY_MIN_YEAR) return;
+      const artist = cell(cols.artist);
+      const title = stripTitleQuotes(cell(cols.title));
+      if (!artist || !title) return;
+      // sourceRank must be a real number: dedupeRows maps a missing rank to
+      // 9999, which sorts a whole source behind every ranked row in every
+      // decade bucket (the defect that produced zero electronic cards on the
+      // first build). Induction year ascending is the natural ranking here —
+      // the earliest inductions are the most canonical recordings. It sits on
+      // a different scale from the other sources' 1..500 ranks, so Grammy rows
+      // sort behind them inside a shared bucket; that is intended, this source
+      // exists to fill the decades the others cannot reach at all.
+      const inducted = cols.inducted >= 0 ? yearFromText(cell(cols.inducted)) : null;
+      rows.push({
+        artist,
+        title,
+        year,
+        region: "INTL",
+        genre,
+        sourceRank: inducted ?? 9998,
+        sources: ["grammy_hall_of_fame"],
+      });
+      kept++;
+    });
+    perArticle[slug] = kept;
+    if (kept === 0) {
+      console.warn(`[01_charts_alt] grammy_hall_of_fame: "${pageTitle}" parsed to 0 rows — layout may have changed.`);
+    }
+  }
+  // Per-article counts, not just a total: a silent zero from one letter range
+  // costs ~25% of this source's supply and is invisible in the total.
+  console.log("[01_charts_alt] grammy_hall_of_fame rows per article:", perArticle);
+  console.log(
+    `[01_charts_alt] grammy_hall_of_fame: dropped ${droppedFormat} non-Single row(s) and ` +
+      `${droppedGenre} row(s) whose genre is outside this edition's families.`,
+  );
+  const emptyArticles = Object.entries(perArticle)
+    .filter(([, n]) => n === 0)
+    .map(([k]) => k);
+  if (emptyArticles.length) {
+    console.warn(
+      `[01_charts_alt] grammy_hall_of_fame: ${emptyArticles.length} article(s) yielded 0 rows: ${emptyArticles.join(", ")}`,
+    );
+  }
+  return rows;
+}
+
+// ---------------------------------------------------------------------------
 // Rolling Stone galleries — best-effort. rollingstone.com's gallery pages
 // only render ~50 items as static "fallback" HTML (the rest is client-side
 // paginated with no discoverable public API); this scrapes whatever static
@@ -517,6 +695,10 @@ async function main() {
   console.log("[01_charts_alt] fetching billboard genre number-one lists (Wikipedia)...");
   results.billboard_genre_no1 = await fetchBillboardGenreNumberOnes();
   console.log(`[01_charts_alt] billboard_genre_no1: ${results.billboard_genre_no1.length} rows.`);
+
+  console.log("[01_charts_alt] fetching grammy_hall_of_fame...");
+  results.grammy_hall_of_fame = await fetchGrammyHallOfFame();
+  console.log(`[01_charts_alt] grammy_hall_of_fame: ${results.grammy_hall_of_fame.length} rows.`);
 
   console.log("[01_charts_alt] fetching rolling_stone_500 (best-effort)...");
   results.rolling_stone_500 = await fetchRollingStoneGallery(

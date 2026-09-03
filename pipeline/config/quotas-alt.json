@@ -1,18 +1,19 @@
 {
-  "_comment": "Edition 2 soft distribution targets. See PLAN-edition-02.md §4. Numbers are tunable here (not in code). Seed-artist picks (alt-artists.json, 21) are separate and NOT counted in these decade targets. Decade targets re-tuned after the first real charts:alt/select:alt run: 1960s/1970s candidate supply is genuinely thin across every available scrapable source (Triple J per-year starts 1993; Billboard genre charts start ~1981; pre-1981 coverage depends entirely on the ~250 combined RS500/RS-hiphop/VH1/Triple-J-all-time entries, most of which resolve to later decades) — targets below reflect what real candidate pools can actually support rather than an unreachable number that just gets silently backfilled from an oversupplied decade by quota.mjs's cross-decade borrow.",
-  "totalCards": 301,
-  "_totalCardsNote": "generalTarget (280, = sum of decades) + seedPicks (21). Seed picks are injected on top of the decade quotas, so the deck is 301, not 300.",
-  "seedPicks": 21,
-  "generalTarget": 280,
+  "_comment": "Edition 2 distribution targets. See PLAN-edition-02.md §4 and Amendment A (A.4). Numbers are tunable here (not in code).",
+  "totalCards": 300,
+  "_decadesNote": "SINCE AMENDMENT A THESE ARE WHOLE-DECK TARGETS: they sum to totalCards (300) and INCLUDE the alt-artists.json seed picks, because the amendment's rebalance is measured against the finished deck's own histogram. topUpSelection() in 03_select_alt.mjs reconciles the existing selection.json against them directly (target minus current count per decade). Note the from-scratch runQuotaSampling() path still reads them as general-pick targets and injects seeds on top, so a full rebuild from these numbers would land at ~320 — that path is effectively retired for this edition anyway (PLAN-edition-02.md A.6: exclusions now ingest edition-02.enc, so rebuilding from scratch would exclude the deck from itself). Pre-amendment curve, for the record: 15/35/55/50/45/50/30 general + 21 seeds.",
   "decades": {
-    "1960s": 15,
-    "1970s": 35,
-    "1980s": 55,
-    "1990s": 50,
-    "2000s": 45,
-    "2010s": 50,
+    "1960s": 18,
+    "1970s": 37,
+    "1980s": 56,
+    "1990s": 58,
+    "2000s": 49,
+    "2010s": 52,
     "2020s": 30
   },
+  "seedPicks": 21,
+  "generalTarget": 279,
+  "_generalTargetNote": "totalCards minus seedPicks. Only used in a log line; the decade table above is what actually drives selection.",
   "region": {
     "_comment": "No AT/DE region quota for this edition (international-alternative sources) — all general picks land in INTL.",
     "austria": 0,
@@ -25,5 +26,7 @@
     "hiphopFromDecade": "1980s"
   },
   "maxSongsPerArtist": 4,
+  "maxBorrowPerSourceDecade": 8,
+  "_maxBorrowNote": "Caps how many leftover rows ONE decade may contribute to other decades' shortfalls across a whole run. quota.mjs's borrow is global, not adjacent (see the comment on borrowFill) — uncapped, it let the 1980s absorb ~22 borrowed cards on the first build with nothing in any summary showing it. Only the from-scratch path borrows at all; topUpSelection() never does.",
   "seed": 20260707
 }
