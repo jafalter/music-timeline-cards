@@ -3,7 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "DIY Hitster extension: build a duplex-printable deck of QR music cards.",
+  "description": "Unofficial fan project: build a duplex-printable deck of QR music cards for private use.",
+  "license": "MIT",
   "engines": {
     "node": ">=20"
   },
