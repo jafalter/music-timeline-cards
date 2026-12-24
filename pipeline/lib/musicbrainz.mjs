@@ -65,8 +65,9 @@ function titleMatches(requested, candidate) {
 // is far more likely a mis-match than a real original release.
 const MIN_PLAUSIBLE_YEAR = 1950;
 
-// Returns the original/first-release year, or null on no confident match.
-export async function musicbrainzOriginalYear(artist, title) {
+// One release-group search, disk-cached. Both lookups below share the cache
+// entry, so the looser one never costs an extra request.
+async function fetchReleaseGroups(artist, title) {
   const cachePath = path.join(RAW, `rg-${slug(artist)}-${slug(title)}.json`);
   const q = encodeURIComponent(`artist:"${artist}" AND releasegroup:"${title}"`);
   const url = `https://musicbrainz.org/ws/2/release-group/?query=${q}&fmt=json&limit=25`;
@@ -78,13 +79,18 @@ export async function musicbrainzOriginalYear(artist, title) {
     retries: 1,
     headers: { "User-Agent": USER_AGENT },
   });
-  if (!r.ok || !r.json?.["release-groups"]) return null;
+  if (!r.ok || !r.json?.["release-groups"]) return [];
+  return r.json["release-groups"];
+}
 
+// Earliest plausible first-release year among artist-matched, non-compilation/
+// live/remix release groups whose title satisfies `titlePredicate`.
+function earliestYear(groups, artist, titlePredicate) {
   let bestYear = null;
-  for (const rg of r.json["release-groups"]) {
+  for (const rg of groups) {
     const artistNames = (rg["artist-credit"] || []).map((a) => a.name).join(" ");
     if (!artistMatches(artist, artistNames)) continue;
-    if (!titleMatches(title, rg.title || "")) continue;
+    if (!titlePredicate(rg.title || "")) continue;
     if (!GOOD_PRIMARY_TYPES.has(rg["primary-type"])) continue;
     const secondary = rg["secondary-types"] || [];
     if (secondary.some((t) => BAD_SECONDARY_TYPES.has(t))) continue;
@@ -93,4 +99,37 @@ export async function musicbrainzOriginalYear(artist, title) {
     if (bestYear == null || y < bestYear) bestYear = y;
   }
   return bestYear;
+}
+
+// Returns the original/first-release year, or null on no confident match.
+// This is the ONLY variant whose answer may be printed on a card.
+export async function musicbrainzOriginalYear(artist, title) {
+  const groups = await fetchReleaseGroups(artist, title);
+  return earliestYear(groups, artist, (candidate) => titleMatches(title, candidate));
+}
+
+// GUARD-ONLY, and deliberately looser: accepts a release group whose normalized
+// title STARTS WITH the requested one at a word boundary.
+//
+// Chart rows routinely carry a shortened title — a countdown lists a remix as
+// "Blah (Someone Remix)" where the release is "Blah (Subtitle)" — so stripping
+// the version suffix leaves a base title that exists nowhere in MusicBrainz
+// verbatim, `musicbrainzOriginalYear` returns null, and the A.5 version guard
+// has nothing to compare against. A whole-word PREFIX is the narrow relaxation
+// that fixes it: it matches "blah" -> "blah subtitle" while still rejecting the
+// containment match that caused the too-early-year bug in RESEARCH.md §13.5
+// ("the wall" is not a prefix of "another brick in the wall").
+//
+// NEVER use this for a printed year. A too-early answer here can only make the
+// guard reject an already version-marked title — the safe direction, since a
+// dropped candidate costs one of thousands while a wrong year is printed on a
+// card that ships.
+export async function musicbrainzEarliestYearByTitlePrefix(artist, title) {
+  const wanted = normalizeTitle(title);
+  if (!wanted) return null;
+  const groups = await fetchReleaseGroups(artist, title);
+  return earliestYear(groups, artist, (candidate) => {
+    const c = normalizeTitle(candidate);
+    return c === wanted || c.startsWith(wanted + " ");
+  });
 }

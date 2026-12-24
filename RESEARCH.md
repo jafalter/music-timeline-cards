@@ -430,3 +430,64 @@ a per-source count behind it.
    contributor to the "rate limiting" that made early runs need 4-5 passes to
    backfill. `fetchJSONCached` now takes `isPermanentJsonError` so permanent
    errors stay cached, and evicts the cache on a `JSON.parse` failure too.
+
+### 13.6 Era rebalance — the Grammy Hall of Fame as a back-catalogue source (2026-09)
+
+The first Edition 2 build landed 9 cards in the 1960s and 24 in the 1970s against
+targets of 15/35, with a compensating bulge of 77 in the 1980s. Tracing it found
+no tuning bug: **every source in the blend is structurally post-1980.** The
+Billboard genre "number ones" lists start when each chart launched (~1981) and
+Triple J's per-year countdown starts 1993, so only the year-less "greatest songs"
+galleries reach earlier at all — and those depend entirely on MusicBrainz for a
+year, which resolves ~62% of them after the strict-title fix (§13.5.5). The 1980s
+bulge was `borrowFill` output: with the pre-1980 buckets unable to fill, other
+decades' shortfalls were plugged from leftover 1980s candidates, which still land
+in the 1980s bucket of the finished deck's histogram.
+
+Two things came out of fixing it that are worth keeping.
+
+**Wikipedia's Grammy Hall of Fame lists are the right shape for this gap.**
+Four alphabetical articles (A–D / E–I / J–P / Q–Z), one `table.wikitable` each,
+identical columns `Title | Artist | Record label | Year of release | Genre |
+Format | Year inducted` — note A–D capitalises "Year Inducted", so match headers
+case-insensitively. 1,174 data rows, 737 of them `Format = Single` (an album is
+not a card). Three properties none of the other sources have: **`Year of release`
+is native**, so no MusicBrainz guessing where the pre-1980 supply was evaporating;
+**`Genre` is a real column**, so staying off pop is a filter on metadata rather
+than an inference; and induction requires a recording to be 25+ years old, making
+it the exact inverse of every chart source. Genre labels are extremely granular
+(74 distinct across the singles alone), so families must be matched by
+**substring**, and ordering is load-bearing — "folk rock", "country rock", "pop
+rock", "funk rock" and "rap rock" have to reach the rock family before the
+exclusion default rejects them on "folk"/"country"/"pop". `sourceRank` is the
+induction year ascending: a real number, because `dedupeRows` maps a missing rank
+to 9999 and sorts the whole source behind every ranked row (§13.5.4).
+
+**`borrowFill` was never an "adjacent-decade" borrow, despite PLAN.md §5 and its
+own comment.** `runQuotaSampling` flat-maps every decade into one pool and hands
+that same array to every short decade, so a shortfall is filled from wherever the
+best-ranked leftovers happen to live. Comment corrected rather than behaviour
+changed (with real pre-1980 supply the borrow demand mostly disappears), plus a
+per-source-decade cap and per-decade borrow logging — uncapped and unlogged, one
+oversupplied decade can contribute an arbitrary share of the deck without that
+appearing in any summary.
+
+**Chart year is not song year.** A late-1990s Euro-dance track held a card dated
+2020 because a remix of it genuinely placed in that year's countdown — the scrape
+was correct, the card was wrong. Same class as Edition 1's remaster-year bug,
+entering from the chart side instead of the resolve side. The guard de-versions a
+title only when the version marker sits in a *version position* (trailing
+parenthetical/bracket, or after a trailing dash) — otherwise "Live Forever" and
+"Cover Me" would be caught by a keyword filter pretending to be a year check —
+and compares the row year against MusicBrainz's year for the base title.
+
+One catch worth remembering: **the strict exact-title rule from §13.5.5 makes the
+guard silently inert on shortened chart titles.** A countdown lists a remix under
+a base title that exists nowhere in MusicBrainz verbatim, the lookup returns null,
+null means "can't prove it", and the card survives. Fixed with a guard-only
+`musicbrainzEarliestYearByTitlePrefix()` that accepts a whole-word title *prefix*
+("blah" matches "blah subtitle"; "the wall" still does not match "another brick in
+the wall", which is the containment case that caused the too-early-year bug).
+Guard-only on purpose: a too-early answer there can only reject an
+already-suspicious title, whereas the same looseness in a printed year ships a
+wrong card.
