@@ -1,4 +1,4 @@
-# jj-hitster-extension
+# music-timeline-cards
 
 > **Unofficial fan project.** Not made, endorsed, sponsored or approved by the makers of
 > Hitster, and not connected to them in any way. See [Legal notice](#legal-notice).
