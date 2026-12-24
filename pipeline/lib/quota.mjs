@@ -59,19 +59,49 @@ export function selectForDecade(decadeKey, candidates, target, quotas, artistCou
   return { picked, regionCounts, genreCounts };
 }
 
-// Fills any remaining shortfall (adjacent-decade borrow, PLAN.md §5) from a
-// pooled leftover list, honoring only the artist cap.
-export function borrowFill(need, leftovers, artistCounts, maxPerArtist) {
+// Fills any remaining shortfall for a decade from a pooled leftover list,
+// honoring only the artist cap.
+//
+// BORROWING IS GLOBAL, NOT ADJACENT. PLAN.md §5 and this function's own
+// previous comment both described an "adjacent-decade borrow", but callers
+// (`runQuotaSampling` in both selectors) build ONE flat leftover pool by
+// flat-mapping every decade and pass that same array to every short decade —
+// so a shortfall is filled from whichever decade happens to have the
+// best-ranked leftovers, however far away. Documented rather than changed
+// (PLAN-edition-02.md A.4): the borrowed rows are still real songs, they just
+// land in the SOURCE decade's bucket of the finished deck, which is how
+// Edition 2's 1980s bucket silently grew to 77 while its pre-1980 buckets
+// starved. The visibility fix is `borrowedFromDecade` below, not adjacency.
+//
+// CONSUMES from `leftovers`: callers pass the SAME pooled array once per
+// short decade, so a borrowed candidate must be removed from it. A previous
+// version only deduped within a single call, which let two different decades
+// borrow the identical candidate and put the same song on two cards.
+//
+// `opts.perSourceDecadeCap` caps how many rows a single SOURCE decade may
+// contribute across the whole run (shared via `opts.borrowedFromDecade`, a
+// Map the caller owns and reads back for logging). Without it one oversupplied
+// decade can absorb an arbitrary share of the deck without that appearing in
+// any summary — exactly what happened on the first Edition 2 build.
+export function borrowFill(need, leftovers, artistCounts, maxPerArtist, opts = {}) {
+  const { perSourceDecadeCap = Infinity, borrowedFromDecade = new Map() } = opts;
   const extra = [];
-  const pickedSet = new Set();
-  for (const c of leftovers) {
-    if (need <= 0) break;
-    if (pickedSet.has(c)) continue;
+  for (let i = 0; i < leftovers.length && need > 0; ) {
+    const c = leftovers[i];
     const artistKey = normalizeArtist(c.artist);
-    if ((artistCounts.get(artistKey) || 0) >= maxPerArtist) continue;
+    if ((artistCounts.get(artistKey) || 0) >= maxPerArtist) {
+      i++;
+      continue;
+    }
+    const sourceDecade = decadeKeyOf(c.year);
+    if ((borrowedFromDecade.get(sourceDecade) || 0) >= perSourceDecadeCap) {
+      i++;
+      continue;
+    }
     extra.push(c);
-    pickedSet.add(c);
+    leftovers.splice(i, 1);
     artistCounts.set(artistKey, (artistCounts.get(artistKey) || 0) + 1);
+    borrowedFromDecade.set(sourceDecade, (borrowedFromDecade.get(sourceDecade) || 0) + 1);
     need--;
   }
   return extra;

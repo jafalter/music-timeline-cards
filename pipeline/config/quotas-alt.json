@@ -1,0 +1,32 @@
+{
+  "_comment": "Edition 2 distribution targets. See PLAN-edition-02.md §4 and Amendment A (A.4). Numbers are tunable here (not in code).",
+  "totalCards": 300,
+  "_decadesNote": "SINCE AMENDMENT A THESE ARE WHOLE-DECK TARGETS: they sum to totalCards (300) and INCLUDE the alt-artists.json seed picks, because the amendment's rebalance is measured against the finished deck's own histogram. topUpSelection() in 03_select_alt.mjs reconciles the existing selection.json against them directly (target minus current count per decade). Note the from-scratch runQuotaSampling() path still reads them as general-pick targets and injects seeds on top, so a full rebuild from these numbers would land at ~320 — that path is effectively retired for this edition anyway (PLAN-edition-02.md A.6: exclusions now ingest edition-02.enc, so rebuilding from scratch would exclude the deck from itself). Pre-amendment curve, for the record: 15/35/55/50/45/50/30 general + 21 seeds.",
+  "decades": {
+    "1960s": 18,
+    "1970s": 37,
+    "1980s": 56,
+    "1990s": 58,
+    "2000s": 49,
+    "2010s": 52,
+    "2020s": 30
+  },
+  "seedPicks": 21,
+  "generalTarget": 279,
+  "_generalTargetNote": "totalCards minus seedPicks. Only used in a log line; the decade table above is what actually drives selection.",
+  "region": {
+    "_comment": "No AT/DE region quota for this edition (international-alternative sources) — all general picks land in INTL.",
+    "austria": 0,
+    "germany": 0
+  },
+  "genres": {
+    "_comment": "Soft targets only; decade-aware availability handled in code (rock-only pre-1980s, etc.). Unknown-genre well-known tracks are eligible. No 'pop' target — that's the point of this edition.",
+    "targets": ["rock", "hiphop", "electronic"],
+    "electronicFromDecade": "1980s",
+    "hiphopFromDecade": "1980s"
+  },
+  "maxSongsPerArtist": 4,
+  "maxBorrowPerSourceDecade": 8,
+  "_maxBorrowNote": "Caps how many leftover rows ONE decade may contribute to other decades' shortfalls across a whole run. quota.mjs's borrow is global, not adjacent (see the comment on borrowFill) — uncapped, it let the 1980s absorb ~22 borrowed cards on the first build with nothing in any summary showing it. Only the from-scratch path borrows at all; topUpSelection() never does.",
+  "seed": 20260707
+}

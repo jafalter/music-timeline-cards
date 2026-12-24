@@ -1,0 +1,10 @@
+{
+  "_comment": "Edition 2 seed artists — ensure-representation pool, not exempt from genre/era rules like friends.json. See PLAN-edition-02.md §4.",
+  "artists": [
+    "Led Zeppelin", "ZZ Top", "Jimi Hendrix", "Pink Floyd", "Yes",
+    "AC/DC", "Guns N' Roses", "Metallica", "Eminem", "Limp Bizkit",
+    "Rage Against the Machine", "Blink-182", "Bloodhound Gang",
+    "Bullet For My Valentine", "Linkin Park", "Skrillex", "Pendulum",
+    "The Prodigy", "Eiffel 65", "Red Hot Chili Peppers", "Lenny Kravitz"
+  ]
+}

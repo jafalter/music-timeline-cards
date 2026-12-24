@@ -172,6 +172,24 @@ async function main() {
     `[04_resolve] resolved ${resolved} row(s) (${verifiedCount} verified via yt-dlp), ` +
       `${alreadyDone} already done, ${unresolved} unresolved (no search hit).`,
   );
+
+  // Two cards resolving to the SAME video play identical audio in-game — it
+  // means the same recording got into the deck twice under different metadata
+  // (e.g. a duet credited to either artist), which the selection-stage
+  // distinctness check can't see. Report it; counts only, never titles.
+  const byVideo = new Map();
+  for (const e of selection) {
+    if (!e.videoId) continue;
+    byVideo.set(e.videoId, (byVideo.get(e.videoId) || 0) + 1);
+  }
+  const shared = [...byVideo.values()].filter((n) => n > 1).length;
+  if (shared > 0) {
+    console.warn(
+      `[04_resolve] WARNING — ${shared} video(s) are referenced by more than one card ` +
+        `(${selection.length} cards, ${byVideo.size} distinct videos). Those cards play the same track; ` +
+        `drop one of each pair before printing.`,
+    );
+  }
 }
 
 main().catch((e) => {

@@ -51,6 +51,35 @@ npm run seal        # 06 — encrypt final list -> editions/<name>.enc (commit t
 npm run build       # all six in order
 ```
 
+### Building a second/later edition
+
+Every stage is edition-aware via the `EDITION_NAME` env var (defaults to
+`edition-01`'s flat `data/` layout when unset). To build Edition 2
+(Rock/Hip-Hop/Electronic — see `PLAN-edition-02.md` and `RESEARCH.md` §13), set it
+in the shell **before** running any pipeline script:
+
+```powershell
+$env:EDITION_NAME = "edition-02"
+npm run charts:alt  # 01 — Edition 2's own sources -> data/edition-02/charts-alt/
+npm run exclusions  # 02 — unchanged; also decrypts editions/edition-01.enc into the exclusion set
+npm run select:alt  # 03 — Edition 2's own quotas/seed-artist pool -> data/edition-02/selection.json
+npm run resolve     # 04 — unchanged
+npm run render      # 05 — unchanged; writes cards-edition-02.pdf/.typ (never cards.pdf/.typ)
+npm run seal        # 06 — unchanged; writes editions/edition-02.enc
+```
+
+> **Rebuilding an existing edition:** card ids are reassigned on every full
+> selection rebuild, and stage 5 skips QR codes whose `<id>.png` already
+> exists — so delete `data/<edition>/qr/` (and `data/<edition>/selection.json`,
+> which stage 3 otherwise only appends to) before rebuilding, or the deck gets
+> rendered with the previous run's QR images.
+
+`charts:alt`/`select:alt` swap in a different source blend (Wikipedia chart/list
+scrapes + MusicBrainz year resolution, see RESEARCH.md §13) and config
+(`pipeline/config/quotas-alt.json`, `pipeline/config/alt-artists.json`) — stages
+2, 4, 5, 6 are the exact same code Edition 1 uses, just pointed at
+`data/edition-02/` and never touching Edition 1's on-disk files.
+
 > Status: all six stages are implemented and have been run end to end.
 >
 > Chart sources: US (Billboard Hot 100 dataset) and AT (austriancharts.at) scrape
