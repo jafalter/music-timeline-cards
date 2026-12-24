@@ -23,7 +23,7 @@ import { normalizeArtist, normalizeTitle } from "./normalize.mjs";
 const RAW = path.join(DATA, "raw", "musicbrainz");
 // MusicBrainz's usage policy requires an application name/version plus a way
 // to make contact; a generic browser UA gets throttled or blocked.
-const USER_AGENT = "jj-hitster-extension/0.2 ( https://github.com/topics/hitster ; non-commercial personal deck build )";
+const USER_AGENT = "music-timeline-cards/0.2 ( https://github.com/topics/hitster ; non-commercial personal deck build )";
 
 // MusicBrainz's usage policy asks for ~1 request/second; enforced with a
 // module-level queue so callers don't need to coordinate pacing themselves.

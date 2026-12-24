@@ -1,7 +1,10 @@
-# jj-hitster-extension
+# music-timeline-cards
 
-A DIY expansion for the **Hitster** music card game: build a duplex-printable deck
-of ~500 cards. Front = QR code → opens a YouTube snippet; back = release year,
+> **Unofficial fan project.** Not made, endorsed, sponsored or approved by the makers of
+> Hitster, and not connected to them in any way. See [Legal notice](#legal-notice).
+
+Build your own duplex-printable deck of ~500 music cards for private use, which can be
+played together with the **Hitster** card game. Front = QR code → opens a YouTube snippet; back = release year,
 artist, title. See **[PLAN.md](PLAN.md)** for the full design and **[RESEARCH.md](RESEARCH.md)**
 for the decisions behind it.
 
@@ -96,3 +99,24 @@ scrapes + MusicBrainz year resolution, see RESEARCH.md §13) and config
   card after the flip.
 - **Do a 1-sheet test print first** — check front/back registration marks align
   before running all ~42 sheets, then cut along the crop grid.
+
+## Legal notice
+
+This is a non-commercial hobby project for private use. HITSTER is a trademark of its
+respective owner. The name is only used to say which game the cards can be played with.
+This project contains no logos, artwork, cards or song lists of the original game, and it
+does not replace it.
+
+- **Do not sell or distribute** decks made with this tool, and do not use the name, logo or
+  design of the original game on them.
+- The repository contains no music. The QR codes link to videos on YouTube, whose rights
+  belong to their respective owners.
+- The pipeline reads publicly accessible websites and APIs. You are responsible for following
+  their terms of use.
+
+If you own any of the rights mentioned here and have a concern, please open an issue.
+
+## License
+
+The code and documentation are available under the [MIT License](LICENSE). It does not cover
+trademarks, song data or any other content of third parties.
